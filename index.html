@@ -1355,7 +1355,7 @@ function homeScreen() {
   const warn = state.loadErrors.length ? `<div class="err">${t('partialLoad')}: ${state.loadErrors.map(esc).join('، ')}</div>` : '';
   const done = R.loanApproverStage(u) ? [...d.loanDone.map((x) => ['loan', x, x.loan_amount]), ...d.advDone.map((x) => ['adv', x, x.amount_approved ?? x.amount_requested])].slice(0, 8) : [];
   const approved = done.length ? `<section class="list"><h2>${t('approvedList')}</h2>${done.map(([k, x, a]) => `<button class="strip" data-act="open-doc" data-kind="${k}" data-id="${esc(x.id)}"><div class="grow"><b>${esc(x.emp_name)}</b><small>${k === 'loan' ? t('loan') : t('advance')}</small></div><span class="price">${num(a)}</span></button>`).join('')}</section>` : '';
-  return `<main>${warn}${clockCard()}${waiting}<section class="list"><h2>${t('myRequests')}</h2>${mine || `<p class="empty">${t('noRequests')}</p>`}</section>${approved}</main>`;
+  return `<main>${warn}${clockCard()}${waiting}${R.isAdmin(u) ? '' : `<section class="list"><h2>${t('myRequests')}</h2>${mine || `<p class="empty">${t('noRequests')}</p>`}</section>`}${approved}</main>`;
 }
 
 function decisionScreen() {
@@ -1474,7 +1474,7 @@ function header() {
 }
 function tabs() {
   const b = (id, icon, label) => `<button data-act="tab" data-tab="${id}" ${state.tab === id ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
-  return `<nav class="tabs" aria-label="main">${b('home', icons.home, t('home'))}${b('requests', icons.req, t('requests'))}${b('tasks', icons.tasks, t('tasks'))}${b('chat', icons.chat, t('chat'))}${b('more', icons.more, t('more'))}</nav>`;
+  return `<nav class="tabs" aria-label="main">${b('home', icons.home, t('home'))}${R.isAdmin(state.user) ? '' : b('requests', icons.req, t('requests'))}${b('tasks', icons.tasks, t('tasks'))}${b('chat', icons.chat, t('chat'))}${b('more', icons.more, t('more'))}</nav>`;
 }
 function requestsScreen() {
   const v = state.view;
@@ -1494,7 +1494,7 @@ function render() {
   if (state.view && state.view.doc) body = docScreen();
   else if (state.view && state.view.kind) body = decisionScreen();
   else if (state.tab === 'home') body = homeScreen();
-  else if (state.tab === 'requests') body = requestsScreen();
+  else if (state.tab === 'requests' && !R.isAdmin(state.user)) body = requestsScreen();   // the GM has nobody above to ask
   else if (state.tab === 'tasks') body = tasksScreen();
   else if (state.tab === 'chat') body = chatScreen();
   else body = moreScreen();
