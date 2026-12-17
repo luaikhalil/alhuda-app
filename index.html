@@ -151,6 +151,13 @@ select,.field input[type=date]{height:52px;padding:0 14px;border:2px solid var(-
   .doc{border:0;padding:0}
 }
 
+/* ---------- HR desk ---------- */
+.seg.two{grid-template-columns:repeat(2,1fr)}
+.stack{display:grid;gap:10px;margin-top:6px}
+.field textarea{width:100%;min-height:96px;border:2px solid var(--line);border-radius:var(--r-s);padding:12px;font:inherit;font-size:17px;background:var(--white);color:var(--ink);resize:vertical}
+.field textarea:focus{outline:3px solid var(--gold);border-color:var(--ink)}
+.banner.ok{background:#E3F1EB;color:var(--green);border-color:var(--green)}
+
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -376,7 +383,84 @@ const isGroupMember = (g, uid) => (g?.members || []).some((m) => sameId(m.id, ui
 const unseenCount = (messages, uid) =>
   (messages || []).filter((m) => !sameId(m.sender_id, uid) && !(m.seen_by || []).some((x) => sameId(x, uid))).length;
 
-const R = {normId,sameId,DAY,daysWorked,hasWorked6Months,isAdmin,isAccountingManager,loanApproverStage,LOAN_MAX_MONTHS,LOAN_MAX_SALARY_MULTIPLE,LOAN_STATUS,normLoanStatus,isActiveLoan,loanDeduction,maxLoan,loanState,validateLoan,nextLoanStatus,loanProgress,nextApprovalStatus,ADVANCE_WINDOWS,advanceCycle,nextAdvanceOpening,advanceLimit,advanceAlreadyRequested,validateAdvance,LEAVE_STATUS,LEAVE_MAX_DAYS,leaveDays,validateLeave,leaveStart,leaveStage,nextLeaveStatus,leaveProgress,haversine,checkGeofence,todayStr,workedMs,isClockedIn,TASK_STATUS,TASK_PRIORITY,canAssignTasks,assignableEmployees,nextTaskStatus,taskIsOverdue,isGroupMember,unseenCount};
+// ---- hiring (HR desk) ----
+const isHR = (u, hrId) => !!u && sameId(u.id, hrId);
+const CAND_STATUS = { NEW: 'new', INTERVIEWED: 'interviewed', GM: 'gm_pending', GM_INTERVIEW: 'gm_interview', APPROVED: 'approved', REJECTED: 'rejected' };
+const CAND_OPEN = ['new', 'interviewed', 'gm_pending', 'gm_interview'];
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return todayStr(d); };
+
+/** What HR may do with a candidate right now. */
+function hrCandidateActions(c) {
+  switch (c?.status) {
+    case 'new': return ['interview_done', 'ask_gm_interview', 'reject'];
+    case 'interviewed': return ['ask_gm_interview', 'send_approval', 'reject'];
+    default: return [];
+  }
+}
+/** What the GM may do. 'interview' only before he has said he will interview. */
+function gmCandidateActions(c) {
+  if (c?.status === 'gm_pending') return ['approve', 'reject', 'interview'];
+  if (c?.status === 'gm_interview') return ['approve', 'reject'];
+  return [];
+}
+function candidatePatch(c, action, extra = {}) {
+  const now = new Date().toISOString();
+  switch (action) {
+    case 'interview_done': return { status: 'interviewed', ...extra };
+    case 'ask_gm_interview': return { status: 'gm_pending', gm_request: 'interview', ...extra };
+    case 'send_approval': return { status: 'gm_pending', gm_request: 'approval', ...extra };
+    case 'interview': return { status: 'gm_interview', gm_decided_at: now, ...extra };
+    case 'approve': return { status: 'approved', gm_decided_at: now, ...extra };
+    case 'reject': return { status: 'rejected', gm_decided_at: now, ...extra };
+    default: return null;
+  }
+}
+function validateCandidate(c) {
+  const errs = [];
+  if (!String(c.first_name || '').trim()) errs.push('name');
+  if (!String(c.role || '').trim()) errs.push('role');
+  if (!c.dept_key) errs.push('dept');
+  if (!c.report_to) errs.push('manager');
+  if (c.contract_type === 'seasonal') {
+    if (!c.contract_end) errs.push('end');
+    else if (c.contract_start && c.contract_end < c.contract_start) errs.push('end');
+  }
+  return errs;
+}
+/** Next free numeric id, padded to 3 digits like the existing ones (…711 → 712). */
+function nextEmployeeId(employees) {
+  const max = (employees || []).reduce((m, e) => (/^\d+$/.test(String(e.id)) ? Math.max(m, parseInt(e.id, 10)) : m), 0);
+  return String(max + 1).padStart(3, '0');
+}
+const initialsOf = (first, last) => `${(first || '').trim()[0] || ''}${(last || '').trim()[0] || ''}`;
+/** The employee row created when the GM approves. The password starts as the id and must be changed at first login. */
+function employeeFromCandidate(c, id, salary, today) {
+  const seasonal = c.contract_type === 'seasonal';
+  return {
+    id, first_name: c.first_name, last_name: c.last_name || '', phone: c.phone || null, role: c.role,
+    dept: c.dept || c.dept_key, dept_key: c.dept_key, dept_label: c.dept_label || null, emp_type: c.emp_type || 'employee',
+    report_to: c.report_to, salary: Number(salary) || 0, password: id, must_change_pw: true, active: true,
+    start_date: c.contract_start || today, init: initialsOf(c.first_name, c.last_name), files_complete: false,
+    contract_type: seasonal ? 'seasonal' : 'fixed', contract_start: seasonal ? (c.contract_start || today) : null, contract_end: seasonal ? c.contract_end : null,
+  };
+}
+/** Active seasonal staff whose contract ends within `days` (or already passed but still active). */
+function seasonalEndingSoon(employees, today, days = 14) {
+  const limit = addDays(today, days);
+  return (employees || []).filter((e) => e.active !== false && e.contract_type === 'seasonal' && e.contract_end && e.contract_end <= limit)
+    .sort((a, b) => (a.contract_end < b.contract_end ? -1 : 1));
+}
+const contractDaysLeft = (end, today) => Math.round((new Date(end + 'T00:00:00') - new Date(today + 'T00:00:00')) / DAY);
+/** Fields HR may change on an existing employee. Never salary, password, role of authority (emp_type), or approvals. */
+const HR_EDITABLE = ['first_name', 'last_name', 'phone', 'role', 'dept', 'dept_key', 'dept_label', 'report_to', 'contract_type', 'contract_start', 'contract_end', 'active'];
+function hrEmployeePatch(input) {
+  const out = {};
+  for (const k of HR_EDITABLE) if (k in input) out[k] = input[k] === '' ? null : input[k];
+  if (out.contract_type === 'fixed') { out.contract_end = null; }
+  return out;
+}
+
+const R = {normId,sameId,DAY,daysWorked,hasWorked6Months,isAdmin,isAccountingManager,loanApproverStage,LOAN_MAX_MONTHS,LOAN_MAX_SALARY_MULTIPLE,LOAN_STATUS,normLoanStatus,isActiveLoan,loanDeduction,maxLoan,loanState,validateLoan,nextLoanStatus,loanProgress,nextApprovalStatus,ADVANCE_WINDOWS,advanceCycle,nextAdvanceOpening,advanceLimit,advanceAlreadyRequested,validateAdvance,LEAVE_STATUS,LEAVE_MAX_DAYS,leaveDays,validateLeave,leaveStart,leaveStage,nextLeaveStatus,leaveProgress,haversine,checkGeofence,todayStr,workedMs,isClockedIn,TASK_STATUS,TASK_PRIORITY,canAssignTasks,assignableEmployees,nextTaskStatus,taskIsOverdue,isGroupMember,unseenCount,isHR,CAND_STATUS,CAND_OPEN,hrCandidateActions,gmCandidateActions,candidatePatch,validateCandidate,nextEmployeeId,initialsOf,employeeFromCandidate,seasonalEndingSoon,contractDaysLeft,HR_EDITABLE,hrEmployeePatch};
 
 /* ---- i18n.js ---- */
 const S = {
@@ -456,6 +540,75 @@ const MORE = {
     changePw: 'تغيير كلمة المرور', newPw: 'كلمة المرور الجديدة', pwShort: 'كلمة المرور 4 أحرف على الأقل.', pwChanged: 'تم تغيير كلمة المرور',
     mustChange: 'يجب تغيير كلمة المرور قبل المتابعة.', notif: 'الإشعارات', notifOn: 'الإشعارات مفعّلة', notifOff: 'فعّل الإشعارات',
     waitingForYou: 'بانتظارك', loading: 'جارٍ التحميل…', pdf: 'طباعة / PDF', signature: 'التوقيع',
+    // ---- HR desk ----
+    hrDesk: "الموارد",
+    addCandidate: "إضافة مرشح",
+    candidates: "المرشحون",
+    noCandidates: "لا يوجد مرشحون حالياً.",
+    decidedCandidates: "آخر القرارات",
+    seasonalEnding: "عقود موسمية تنتهي قريباً",
+    allEmployees: "كل الموظفين",
+    expired: "منتهي",
+    daysUnit: "يوم",
+    firstName: "الاسم الأول",
+    lastName: "اسم العائلة",
+    phone: "رقم الهاتف",
+    jobTitle: "المسمى الوظيفي",
+    department: "القسم",
+    directManager: "المدير المباشر",
+    proposedSalary: "الراتب المقترح",
+    contractType: "نوع العقد",
+    fixed: "دائم",
+    seasonal: "موسمي",
+    contractStart: "بداية العقد",
+    contractEnd: "نهاية العقد",
+    startDate: "تاريخ المباشرة",
+    saveCandidate: "حفظ المرشح",
+    cs_new: "جديد",
+    cs_interviewed: "تمت المقابلة",
+    cs_gm_pending: "عند المدير العام",
+    cs_gm_interview: "مقابلة المدير العام",
+    cs_approved: "تم التعيين",
+    cs_rejected: "مرفوض",
+    hired: "تم تعيينه",
+    waitGmInterview: "طلبت من المدير العام إجراء مقابلة، بانتظار رده.",
+    waitGmApproval: "أُرسل للمدير العام للموافقة، بانتظار قراره.",
+    gmWillInterview: "المدير العام سيقابل المرشح، ثم يقرر.",
+    interviewNotes: "ملاحظات المقابلة",
+    recommendation: "التوصية",
+    rec_hire: "يُوصى بتعيينه",
+    rec_maybe: "غير متأكد",
+    rec_no: "لا يُوصى",
+    do_interview_done: "تمت المقابلة",
+    do_ask_gm_interview: "اطلب من المدير العام مقابلته",
+    do_send_approval: "أرسل للمدير العام للموافقة",
+    do_reject: "رفض المرشح",
+    candidate: "مرشح",
+    status: "الحالة",
+    search: "بحث بالاسم أو الرقم",
+    noResults: "لا توجد نتائج.",
+    inactive: "غير فعّال",
+    active: "فعّال",
+    hrCannotSalary: "الراتب وكلمة المرور من صلاحية المدير العام فقط.",
+    need_name: "الاسم",
+    need_role: "المسمى الوظيفي",
+    need_dept: "القسم",
+    need_manager: "المدير المباشر",
+    need_end: "تاريخ نهاية العقد",
+    need_salary: "أدخل الراتب المعتمد.",
+    needNotes: "اكتب ملاحظات المقابلة واختر التوصية أولاً.",
+    needReason: "اكتب السبب أولاً.",
+    newHire: "تعيين جديد",
+    interviewShort: "مقابلة",
+    approvalShort: "موافقة",
+    hrAsksInterview: "الموارد البشرية تطلب أن تقابل هذا المرشح.",
+    hrAsksApproval: "الموارد البشرية تطلب موافقتك على تعيين هذا المرشح.",
+    approvedSalary: "الراتب المعتمد",
+    note: "ملاحظة",
+    addedBy: "أضافه",
+    gm_approve: "موافقة وتعيين",
+    gm_reject: "رفض",
+    gm_interview: "سأقابله أولاً",
   },
   en: {
     changedByOther: 'Someone else already changed this request. Refresh the page.', tasks: 'Tasks', chat: 'Chat', today: 'Today', save: 'Save', cancel: 'Cancel', back: 'Back', send: 'Send', none: 'None',
@@ -481,6 +634,75 @@ const MORE = {
     changePw: 'Change password', newPw: 'New password', pwShort: 'Password must be at least 4 characters.', pwChanged: 'Password changed',
     mustChange: 'You need to change your password before continuing.', notif: 'Notifications', notifOn: 'Notifications are on', notifOff: 'Turn on notifications',
     waitingForYou: 'Waiting for you', loading: 'Loading…', pdf: 'Print / PDF', signature: 'Signature',
+    // ---- HR desk ----
+    hrDesk: "HR",
+    addCandidate: "Add candidate",
+    candidates: "Candidates",
+    noCandidates: "No candidates right now.",
+    decidedCandidates: "Recent decisions",
+    seasonalEnding: "Seasonal contracts ending soon",
+    allEmployees: "All employees",
+    expired: "Ended",
+    daysUnit: "days",
+    firstName: "First name",
+    lastName: "Last name",
+    phone: "Phone",
+    jobTitle: "Job title",
+    department: "Department",
+    directManager: "Direct manager",
+    proposedSalary: "Proposed salary",
+    contractType: "Contract type",
+    fixed: "Fixed",
+    seasonal: "Seasonal",
+    contractStart: "Contract start",
+    contractEnd: "Contract end",
+    startDate: "Start date",
+    saveCandidate: "Save candidate",
+    cs_new: "New",
+    cs_interviewed: "Interviewed",
+    cs_gm_pending: "With the GM",
+    cs_gm_interview: "GM interview",
+    cs_approved: "Hired",
+    cs_rejected: "Rejected",
+    hired: "Hired",
+    waitGmInterview: "You asked the GM to interview this person. Waiting for the reply.",
+    waitGmApproval: "Sent to the GM for approval. Waiting for the decision.",
+    gmWillInterview: "The GM will interview the candidate, then decide.",
+    interviewNotes: "Interview notes",
+    recommendation: "Recommendation",
+    rec_hire: "Recommend hiring",
+    rec_maybe: "Not sure",
+    rec_no: "Do not hire",
+    do_interview_done: "Interview done",
+    do_ask_gm_interview: "Ask the GM to interview",
+    do_send_approval: "Send to GM for approval",
+    do_reject: "Reject candidate",
+    candidate: "Candidate",
+    status: "Status",
+    search: "Search by name or number",
+    noResults: "No results.",
+    inactive: "Inactive",
+    active: "Active",
+    hrCannotSalary: "Salary and passwords are for the GM only.",
+    need_name: "Name",
+    need_role: "Job title",
+    need_dept: "Department",
+    need_manager: "Direct manager",
+    need_end: "Contract end date",
+    need_salary: "Enter the approved salary.",
+    needNotes: "Write the interview notes and pick a recommendation first.",
+    needReason: "Write the reason first.",
+    newHire: "New hire",
+    interviewShort: "Interview",
+    approvalShort: "Approval",
+    hrAsksInterview: "HR asks you to interview this candidate.",
+    hrAsksApproval: "HR asks for your approval to hire this candidate.",
+    approvedSalary: "Approved salary",
+    note: "Note",
+    addedBy: "Added by",
+    gm_approve: "Approve and hire",
+    gm_reject: "Reject",
+    gm_interview: "I will interview first",
   },
 };
 Object.assign(S.ar, MORE.ar); Object.assign(S.en, MORE.en);
@@ -517,6 +739,10 @@ const demoMessages = [
   { id: 'm1', group_id: 'grp-001', sender_id: '020', sender_name: 'ياسين قاسم', text: 'صباح الخير، الشحنة وصلت.', seen_by: ['020'], created_at: '2026-12-16T05:00:00Z' },
 ];
 
+const demoCandidates = [
+  { id: 'c1', full_name: 'سالم ناصر', first_name: 'سالم', last_name: 'ناصر', phone: '777000111', role: 'كاشير', dept: 'sales', dept_key: 'sales', dept_label: 'Sales', emp_type: 'employee', report_to: '020', proposed_salary: 90000, contract_type: 'seasonal', contract_start: '2026-12-20', contract_end: '2027-02-28', status: 'new', hr_notes: '', hr_recommendation: null, gm_request: null, added_by: '144', added_by_name: 'هدى صالح', created_at: '2026-12-17T08:00:00Z' },
+];
+
 /* ---- api.js ---- */
 
 
@@ -531,6 +757,7 @@ const strip = ({ password, ...rest }) => rest;
 const newReqId = () => 'REQ-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
 const nowIso = () => new Date().toISOString();
 const pushLog = [];
+const HR_LIST = 'id,first_name,last_name,phone,dept,dept_key,dept_label,role,emp_type,active,report_to,start_date,contract_type,contract_start,contract_end';   // no salary, no password
 const monthLabel = (s, e) => `${s} → ${e}`;
 
 // ====================================================================
@@ -539,7 +766,7 @@ const monthLabel = (s, e) => `${s} → ${e}`;
 function demoApi() {
   const db = {
     loans: demoLoans.map((l) => ({ ...l })), advances: [], leaves: [], attendance: [],
-    tasks: demoTasks.map((x) => ({ ...x })), groups: demoGroups, messages: demoMessages.map((m) => ({ ...m })),
+    tasks: demoTasks.map((x) => ({ ...x })), candidates: demoCandidates.map((c) => ({ ...c })), groups: demoGroups, messages: demoMessages.map((m) => ({ ...m })),
   };
   if (typeof window !== 'undefined') window.__pushLog = pushLog;   // lets the UI test see what would be sent
   let seq = 100;
@@ -568,6 +795,29 @@ function demoApi() {
     },
     async loansApproved() { return db.loans.filter((l) => l.status === 'approved'); },
     async advancesApproved() { return db.advances.filter((a) => a.status === 'approved'); },
+    // ---- HR desk (demo) ----
+    async candidates() { return db.candidates.map((c) => ({ ...c })); },
+    async addCandidate(user, c) {
+      db.candidates.unshift({ id: nid('c'), status: 'new', gm_request: null, hr_notes: '', hr_recommendation: null, added_by: user.id, added_by_name: fullName(user), created_at: nowIso(), full_name: `${c.first_name} ${c.last_name || ''}`.trim(), ...c });
+    },
+    async updateCandidate(cand, patch) { const c = db.candidates.find((x) => x.id === cand.id); Object.assign(c, patch); },
+    async decideCandidate(cand, action, extra = {}) {
+      const c = db.candidates.find((x) => x.id === cand.id); if (!c || c.status !== cand.status) throw new Error('changed');
+      const patch = candidatePatch(c, action, extra); if (!patch) throw new Error('not allowed');
+      Object.assign(c, patch); return c.status;
+    },
+    async approveCandidate(gm, cand, salary, note) {
+      const c = db.candidates.find((x) => x.id === cand.id); if (!c || c.status !== cand.status) throw new Error('changed');
+      const id = nextEmployeeId(demoEmployees);
+      demoEmployees.push(employeeFromCandidate(c, id, salary, todayStr()));
+      Object.assign(c, candidatePatch(c, 'approve', { gm_decided_by: gm.id, gm_note: note || '', approved_salary: Number(salary) || 0, employee_id: id }));
+      return { employeeId: id };
+    },
+    async hrEmployees() { return demoEmployees.map(({ password, salary, fcm_token, ...rest }) => ({ contract_type: 'fixed', ...rest })); },
+    async updateEmployee(id, input) {
+      const e = demoEmployees.find((x) => sameId(x.id, id)); if (!e) throw new Error('not found');
+      Object.assign(e, hrEmployeePatch(input));
+    },
     async pushDirectory() { return demoEmployees.map((e) => ({ ...strip(e), fcm_token: 'T-' + e.id })); },
     async sendPush(tokens, title, body) { pushLog.push({ tokens, title, body }); },
     async saveToken() {},
@@ -658,6 +908,36 @@ function liveApi() {
     },
     async loansApproved() { return ok(await sb.from('salary_loans').select('*').eq('status', 'approved').order('created_at', { ascending: false }).limit(30)); },
     async advancesApproved() { return ok(await sb.from('salary_advances').select('*').eq('status', 'approved').order('created_at', { ascending: false }).limit(30)); },
+    // ---- HR desk ----
+    async candidates() { return ok(await sb.from('candidates').select('*').order('created_at', { ascending: false }).limit(200)); },
+    async addCandidate(user, c) {
+      ok(await sb.from('candidates').insert({ ...c, full_name: `${c.first_name} ${c.last_name || ''}`.trim(), status: 'new', added_by: user.id, added_by_name: fullName(user) }));
+    },
+    async updateCandidate(cand, patch) { ok(await sb.from('candidates').update({ ...patch, updated_at: nowIso() }).eq('id', cand.id)); },
+    async decideCandidate(cand, action, extra = {}) {
+      const patch = candidatePatch(cand, action, extra); if (!patch) throw new Error('not allowed');
+      await guardedUpdate('candidates', cand, { ...patch, updated_at: nowIso() });
+      return patch.status;
+    },
+    /** GM approval: claim the candidate first (so two clicks cannot create two employees), then create the employee. */
+    async approveCandidate(gm, cand, salary, note) {
+      await guardedUpdate('candidates', cand, { ...candidatePatch(cand, 'approve', { gm_decided_by: gm.id, gm_note: note || '', approved_salary: Number(salary) || 0 }), updated_at: nowIso() });
+      let id = null, lastErr = null;
+      for (let i = 0; i < 4 && !id; i++) {
+        const ids = ok(await sb.from('employees').select('id'));
+        const tryId = nextEmployeeId(ids);
+        const { error } = await sb.from('employees').insert(employeeFromCandidate(cand, tryId, salary, todayStr()));
+        if (!error) id = tryId; else lastErr = error;
+      }
+      if (!id) {   // could not create the employee: give the candidate back to the GM
+        await sb.from('candidates').update({ status: cand.status, gm_decided_at: null }).eq('id', cand.id);
+        throw new Error(lastErr ? lastErr.message : 'could not create employee');
+      }
+      await sb.from('candidates').update({ employee_id: id }).eq('id', cand.id);
+      return { employeeId: id };
+    },
+    async hrEmployees() { return ok(await sb.from('employees').select(HR_LIST).order('id', { ascending: true })); },
+    async updateEmployee(id, input) { ok(await sb.from('employees').update(hrEmployeePatch(input)).eq('id', id)); },
     async pushDirectory() { return ok(await sb.from('employees').select('id,fcm_token,dept_key,emp_type,active').not('fcm_token', 'is', null)); },
     async sendPush(tokens, title, body) { await sb.functions.invoke('send-push', { body: { tokens, title, body } }); },
     async saveToken(emp, token) { ok(await sb.from('employees').update({ fcm_token: token }).eq('id', emp.id)); },
@@ -775,6 +1055,14 @@ function planPush(evt, dir) {
       else if (evt.next === 'approved') add(byIds(dir, [evt.empId]), 'تمت الموافقة على إجازتك', evt.title);
       else if (evt.next === 'rejected') add(byIds(dir, [evt.empId]), 'تم رفض طلب إجازتك', evt.title);
       break;
+    case 'cand_to_gm': add(toGM(), evt.request === 'interview' ? 'الموارد تطلب مقابلة مرشح' : 'مرشح بانتظار موافقتك', `${evt.name} — ${evt.role || ''}`); break;
+    case 'cand_decided': {
+      const hr = byIds(dir, [HR_APPROVER_ID, evt.addedBy].filter(Boolean));
+      if (evt.action === 'approve') add(hr, 'تمت الموافقة على التعيين', `${evt.name} — رقم الموظف ${evt.employeeId} (كلمة المرور الأولى هي الرقم نفسه)`);
+      else if (evt.action === 'reject') add(hr, 'تم رفض المرشح', evt.name);
+      else if (evt.action === 'interview') add(hr, 'المدير العام سيقابل المرشح', evt.name);
+      break;
+    }
     case 'task_new': add(byIds(dir, [evt.assignedTo]), 'مهمة جديدة', evt.title); break;
     case 'chat': add(byIds(dir, evt.members.filter((m) => !sameId(m, evt.senderId))), evt.group, `${evt.sender}: ${evt.text}`.slice(0, 120)); break;
   }
@@ -787,7 +1075,7 @@ function planPush(evt, dir) {
 const ctx = { api: null, demo: false };
 const state = {
   user: null, tab: 'home', view: null, busy: false, error: '', loadErrors: [],
-  data: { loans: [], loanWaiting: [], loanDone: [], advances: [], advWaiting: [], advDone: [], leaves: [], leaveWaiting: [], tasks: [], directory: [], att: null, geo: null, groups: [] },
+  data: { loans: [], loanWaiting: [], loanDone: [], advances: [], advWaiting: [], advDone: [], leaves: [], leaveWaiting: [], tasks: [], directory: [], candidates: [], hrEmployees: [], att: null, geo: null, groups: [] },
 };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -837,6 +1125,7 @@ function steps(labels, current) {
   return `<div class="steps ${current === -1 ? 'rej' : ''}" style="grid-template-columns:repeat(${labels.length},1fr)">${cells}</div>`;
 }
 const icons = {
+  hr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M17 4.5a3.5 3.5 0 010 7M19 14.5c1.8.8 2.8 2.7 2.8 5.5"/></svg>',
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>',
   req: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7"/></svg>',
   tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>',
@@ -869,6 +1158,7 @@ async function registerPhone() {
 /* ---- data.js ---- */
 
 
+
 /** Load everything this person needs. One failing table never blocks the rest. */
 async function refresh() {
   const u = state.user, api = ctx.api, d = state.data;
@@ -890,7 +1180,9 @@ async function refresh() {
     jobs.push(['approved loans', api.loansApproved(), (x) => (d.loanDone = x)]);
     jobs.push(['approved advances', api.advancesApproved(), (x) => (d.advDone = x)]);
   } else { d.loanWaiting = []; d.advWaiting = []; d.loanDone = []; d.advDone = []; }
-  if (R.canAssignTasks(u)) jobs.push(['staff list', api.directory(), (x) => (d.directory = x)]);
+  if (R.isHR(u, HR_APPROVER_ID)) { jobs.push(['candidates', api.candidates(), (x) => (d.candidates = x)]); jobs.push(['employees', api.hrEmployees(), (x) => (d.hrEmployees = x)]); jobs.push(['staff list', api.directory(), (x) => (d.directory = x)]); }
+  else if (R.isAdmin(u)) { jobs.push(['candidates', api.candidates(), (x) => (d.candidates = x)]); jobs.push(['employees', api.hrEmployees(), (x) => (d.hrEmployees = x)]); }
+  if (R.canAssignTasks(u) && !R.isHR(u, HR_APPROVER_ID)) jobs.push(['staff list', api.directory(), (x) => (d.directory = x)]);
   const res = await Promise.allSettled(jobs.map((j) => j[1]));
   state.loadErrors = [];
   res.forEach((r, i) => {
@@ -1318,7 +1610,212 @@ on('open-doc', (el) => { state.view = { doc: el.dataset.kind, id: el.dataset.id 
 on('close-doc', () => { state.view = null; });
 on('print-doc', () => { if (window.Android && window.Android.printPage) window.Android.printPage(); else window.print(); return 'no-render'; });
 
+/* ---- screens/hr.js ---- */
+// HR desk: add candidates, record interviews, send to the GM, manage employees and seasonal contracts.
+// The GM's side of the same flow (approve / reject / ask for an interview) is candDecisionScreen() at the bottom.
+
+
+
+
+
+
+const hr_blank = () => ({ first_name: '', last_name: '', phone: '', role: '', dept_key: '', report_to: '', proposed_salary: '', contract_type: 'fixed', contract_start: '', contract_end: '', emp_type: 'employee' });
+let hr_form = hr_blank();
+let hr_review = { id: null, notes: '', rec: '' };      // interview notes for the candidate being viewed
+let hr_edit = null;                                    // employee being edited
+let hr_search = '';
+
+const hr_dir = () => state.data.hrEmployees || [];
+const hr_nameOf = (id) => { const e = hr_dir().find((x) => R.sameId(x.id, id)) || state.data.directory.find((x) => R.sameId(x.id, id)); return e ? fullName(e) : (id || '—'); };
+const hr_candById = (id) => (state.data.candidates || []).find((c) => String(c.id) === String(id));
+const hr_statusKind = (s) => ({ approved: 'ok', rejected: 'no', gm_pending: 'wait', gm_interview: 'wait', interviewed: '' , new: '' }[s] ?? '');
+const hr_candChip = (c) => chip(t('cs_' + c.status), hr_statusKind(c.status));
+const hr_typeChip = (x) => (x.contract_type === 'seasonal' ? chip(t('seasonal'), 'wait') : '');
+const hr_departments = () => {
+  const m = new Map();
+  hr_dir().filter((e) => e.dept_key).forEach((e) => { if (!m.has(e.dept_key)) m.set(e.dept_key, { dept: e.dept, dept_key: e.dept_key, dept_label: e.dept_label }); });
+  return [...m.values()].sort((a, b) => String(a.dept_label || a.dept_key).localeCompare(String(b.dept_label || b.dept_key)));
+};
+const hr_deptOpts = (sel) => hr_departments().map((d) => `<option value="${esc(d.dept_key)}" ${d.dept_key === sel ? 'selected' : ''}>${esc(d.dept_label || d.dept_key)} · ${esc(d.dept_key)}</option>`).join('');
+const hr_mgrOpts = (sel) => hr_dir().filter((e) => e.active !== false).map((e) => `<option value="${esc(e.id)}" ${R.sameId(e.id, sel) ? 'selected' : ''}>${esc(fullName(e))} · ${esc(e.role || '')} (${esc(e.id)})</option>`).join('');
+const hr_today = () => R.todayStr();
+
+// ------------------------------------------------------------------ HR screens
+function hrScreen() {
+  const v = state.view;
+  if (v && v.hr === 'new') return hr_newCandidateScreen();
+  if (v && v.hr === 'cand') return hr_candidateScreen(v.id);
+  if (v && v.hr === 'emps') return hr_employeesScreen();
+  if (v && v.hr === 'emp') return hr_employeeScreen(v.id);
+  const cands = state.data.candidates || [];
+  const open = cands.filter((c) => R.CAND_OPEN.includes(c.status)), closed = cands.filter((c) => !R.CAND_OPEN.includes(c.status)).slice(0, 8);
+  const row = (c) => `<button class="strip" data-act="hr-open-cand" data-id="${esc(c.id)}"><div class="grow"><b>${esc(c.full_name)}</b><small>${esc(c.role || '')}</small></div>${hr_typeChip(c)}${hr_candChip(c)}</button>`;
+  const ending = R.seasonalEndingSoon(hr_dir(), hr_today());
+  const endRow = (e) => { const d = R.contractDaysLeft(e.contract_end, hr_today());
+    return `<button class="strip" data-act="hr-open-emp" data-id="${esc(e.id)}"><div class="grow"><b>${esc(fullName(e))}</b><small>${esc(e.role || '')} · <span class="num">${esc(e.contract_end)}</span></small></div>${chip(d < 0 ? t('expired') : `${d} ${t('daysUnit')}`, d <= 3 ? 'no' : 'wait')}</button>`; };
+  return `<main><button class="btn gold" data-act="hr-new">${t('addCandidate')}</button>
+    <section class="list"><h2>${t('candidates')}</h2>${open.length ? open.map(row).join('') : `<p class="empty">${t('noCandidates')}</p>`}</section>
+    ${ending.length ? `<section class="list"><h2>${t('seasonalEnding')}</h2>${ending.map(endRow).join('')}</section>` : ''}
+    ${closed.length ? `<section class="list"><h2>${t('decidedCandidates')}</h2>${closed.map(row).join('')}</section>` : ''}
+    <button class="btn ghost" data-act="hr-emps">${t('allEmployees')}</button></main>`;
+}
+
+function hr_newCandidateScreen() {
+  const f = hr_form, seas = f.contract_type === 'seasonal';
+  const seg = (name, items, cur) => `<div class="seg two" role="group">${items.map(([k, l]) => `<button type="button" data-act="hr-seg" data-name="${name}" data-v="${k}" aria-pressed="${cur === k}">${l}</button>`).join('')}</div>`;
+  return `<main>${backBtn('hr-home')}<h2>${t('addCandidate')}</h2><form class="card" data-form="cand-new">
+    <div class="two"><div class="field"><label for="cFirst">${t('firstName')}</label><input id="cFirst" autocomplete="off" value="${esc(f.first_name)}"></div>
+    <div class="field"><label for="cLast">${t('lastName')}</label><input id="cLast" autocomplete="off" value="${esc(f.last_name)}"></div></div>
+    <div class="field"><label for="cPhone">${t('phone')}</label><input id="cPhone" inputmode="tel" autocomplete="off" value="${esc(f.phone)}"></div>
+    <div class="field"><label for="cRole">${t('jobTitle')}</label><input id="cRole" autocomplete="off" value="${esc(f.role)}"></div>
+    <div class="field"><label for="cDept">${t('department')}</label><select id="cDept"><option value="">—</option>${hr_deptOpts(f.dept_key)}</select></div>
+    <div class="field"><label for="cMgr">${t('directManager')}</label><select id="cMgr"><option value="">—</option>${hr_mgrOpts(f.report_to)}</select></div>
+    <div class="field"><label for="cSal">${t('proposedSalary')}</label><input id="cSal" inputmode="numeric" autocomplete="off" value="${esc(f.proposed_salary)}"></div>
+    <div class="field"><label>${t('contractType')}</label>${seg('contract_type', [['fixed', t('fixed')], ['seasonal', t('seasonal')]], f.contract_type)}</div>
+    ${seas ? `<div class="two"><div class="field"><label for="cStart">${t('contractStart')}</label><input id="cStart" type="date" value="${esc(f.contract_start)}"></div>
+    <div class="field"><label for="cEnd">${t('contractEnd')}</label><input id="cEnd" type="date" value="${esc(f.contract_end)}"></div></div>` : `<div class="field"><label for="cStart">${t('startDate')}</label><input id="cStart" type="date" value="${esc(f.contract_start)}"></div>`}
+    <div id="cErr"></div><button class="btn gold" ${state.busy ? 'disabled' : ''}>${t('saveCandidate')}</button></form></main>`;
+}
+
+function hr_candidateScreen(id) {
+  const c = hr_candById(id);
+  if (!c) return `<main>${backBtn('hr-home')}<p class="empty">${t('noCandidates')}</p></main>`;
+  if (hr_review.id !== c.id) hr_review = { id: c.id, notes: c.hr_notes || '', rec: c.hr_recommendation || '' };
+  const actions = R.hrCandidateActions(c);
+  const rows = [
+    [t('jobTitle'), esc(c.role || '—')], [t('department'), esc(c.dept_label || c.dept_key || '—')], [t('directManager'), esc(hr_nameOf(c.report_to))],
+    [t('contractType'), esc(t(c.contract_type))], ...(c.contract_type === 'seasonal' ? [[t('contractEnd'), `<span class="num">${esc(c.contract_end || '—')}</span>`]] : []),
+    [t('proposedSalary'), c.proposed_salary ? num(c.proposed_salary) : '—'], [t('phone'), `<span class="num">${esc(c.phone || '—')}</span>`],
+  ];
+  const decided = c.status === 'approved' ? `<div class="banner ok">${t('hired')} · ${t('empId')}: <b class="num">${esc(c.employee_id || '')}</b></div>`
+    : c.status === 'rejected' ? `<div class="banner no">${t('cs_rejected')}${c.gm_note ? ' — ' + esc(c.gm_note) : ''}</div>`
+    : c.status === 'gm_pending' ? `<div class="banner">${t(c.gm_request === 'interview' ? 'waitGmInterview' : 'waitGmApproval')}</div>`
+    : c.status === 'gm_interview' ? `<div class="banner">${t('gmWillInterview')}</div>` : '';
+  const rec = ['hire', 'maybe', 'no'].map((k) => `<button type="button" data-act="hr-rec" data-v="${k}" aria-pressed="${hr_review.rec === k}">${t('rec_' + k)}</button>`).join('');
+  const editable = actions.length ? `<div class="card"><div class="field"><label for="hrNotes">${t('interviewNotes')}</label><textarea id="hrNotes" rows="4">${esc(hr_review.notes)}</textarea></div>
+    <div class="field"><label>${t('recommendation')}</label><div class="seg three" role="group">${rec}</div></div><div id="hrErr"></div>
+    <div class="stack">${actions.map((a) => `<button class="btn ${a === 'reject' ? 'danger' : a === 'send_approval' ? 'gold' : 'ghost'}" data-act="hr-cand" data-do="${a}" ${state.busy ? 'disabled' : ''}>${t('do_' + a)}</button>`).join('')}</div></div>`
+    : (c.hr_notes ? `<div class="card"><small>${t('interviewNotes')}</small><p>${esc(c.hr_notes)}</p></div>` : '');
+  return `<main>${backBtn('hr-home')}<h2>${esc(c.full_name)}</h2>${decided}${receipt(t('candidate'), rows, `<div class="line"><span>${t('status')}</span>${hr_candChip(c)}</div>`)}${editable}</main>`;
+}
+
+function hr_employeesScreen() {
+  return `<main>${backBtn('hr-home')}<h2>${t('allEmployees')}</h2><div class="field"><input id="hrSearch" type="search" placeholder="${t('search')}" value="${esc(hr_search)}" autocomplete="off"></div>
+    <section class="list" id="hrList">${hr_empRows()}</section></main>`;
+}
+function hr_empRows() {
+  const q = hr_search.trim().toLowerCase();
+  const list = hr_dir().filter((e) => !q || `${fullName(e)} ${e.id} ${e.role || ''}`.toLowerCase().includes(q)).slice(0, 80);
+  if (!list.length) return `<p class="empty">${t('noResults')}</p>`;
+  return list.map((e) => `<button class="strip" data-act="hr-open-emp" data-id="${esc(e.id)}"><div class="grow"><b>${esc(fullName(e))}</b><small><span class="num">${esc(e.id)}</span> · ${esc(e.role || '')}</small></div>${hr_typeChip(e)}${e.active === false ? chip(t('inactive'), 'no') : ''}</button>`).join('');
+}
+
+function hr_employeeScreen(id) {
+  const e = hr_dir().find((x) => R.sameId(x.id, id));
+  if (!e) return `<main>${backBtn('hr-emps')}<p class="empty">${t('noResults')}</p></main>`;
+  if (!hr_edit || hr_edit.id !== e.id) hr_edit = { ...e, contract_end: e.contract_end || '' };
+  const f = hr_edit, seas = f.contract_type === 'seasonal';
+  const seg2 = (name, items, cur) => `<div class="seg two" role="group">${items.map(([k, l]) => `<button type="button" data-act="hr-eseg" data-name="${name}" data-v="${k}" aria-pressed="${String(cur) === String(k)}">${l}</button>`).join('')}</div>`;
+  return `<main>${backBtn('hr-emps')}<h2>${esc(fullName(e))} <span class="num hint">${esc(e.id)}</span></h2><form class="card" data-form="emp-edit">
+    <div class="two"><div class="field"><label for="eFirst">${t('firstName')}</label><input id="eFirst" value="${esc(f.first_name)}"></div><div class="field"><label for="eLast">${t('lastName')}</label><input id="eLast" value="${esc(f.last_name)}"></div></div>
+    <div class="field"><label for="ePhone">${t('phone')}</label><input id="ePhone" inputmode="tel" value="${esc(f.phone || '')}"></div>
+    <div class="field"><label for="eRole">${t('jobTitle')}</label><input id="eRole" value="${esc(f.role || '')}"></div>
+    <div class="field"><label for="eDept">${t('department')}</label><select id="eDept">${hr_deptOpts(f.dept_key)}</select></div>
+    <div class="field"><label for="eMgr">${t('directManager')}</label><select id="eMgr"><option value="">—</option>${hr_mgrOpts(f.report_to)}</select></div>
+    <div class="field"><label>${t('contractType')}</label>${seg2('contract_type', [['fixed', t('fixed')], ['seasonal', t('seasonal')]], f.contract_type || 'fixed')}</div>
+    ${seas ? `<div class="two"><div class="field"><label for="eStart">${t('contractStart')}</label><input id="eStart" type="date" value="${esc(f.contract_start || '')}"></div><div class="field"><label for="eEnd">${t('contractEnd')}</label><input id="eEnd" type="date" value="${esc(f.contract_end || '')}"></div></div>` : ''}
+    <div class="field"><label>${t('status')}</label>${seg2('active', [['true', t('active')], ['false', t('inactive')]], f.active !== false)}</div>
+    <p class="hint">${t('hrCannotSalary')}</p><div id="eErr"></div><button class="btn gold" ${state.busy ? 'disabled' : ''}>${t('save')}</button></form></main>`;
+}
+
+// ------------------------------------------------------------------ HR actions
+on('hr-home', () => { state.view = null; });
+on('hr-new', () => { hr_form = hr_blank(); state.view = { hr: 'new' }; });
+on('hr-open-cand', (el) => { hr_review = { id: null, notes: '', rec: '' }; state.view = { hr: 'cand', id: el.dataset.id }; });
+on('hr-emps', () => { hr_search = ''; state.view = { hr: 'emps' }; });
+on('hr-open-emp', (el) => { hr_edit = null; state.view = { hr: 'emp', id: el.dataset.id }; });
+on('hr-seg', (el) => { hr_form[el.dataset.name] = el.dataset.v; });
+on('hr-eseg', (el) => { const k = el.dataset.name, v = el.dataset.v; hr_edit[k] = k === 'active' ? v === 'true' : v; });
+on('hr-rec', (el) => { hr_review.rec = el.dataset.v; document.querySelectorAll('[data-act=hr-rec]').forEach((b) => b.setAttribute('aria-pressed', String(b === el))); return 'no-render'; });
+for (const [id, key] of [['cFirst', 'first_name'], ['cLast', 'last_name'], ['cPhone', 'phone'], ['cRole', 'role'], ['cSal', 'proposed_salary'], ['cStart', 'contract_start'], ['cEnd', 'contract_end'], ['cMgr', 'report_to']]) onInput(id, (el) => { hr_form[key] = el.value; });
+onInput('cDept', (el) => { const d = hr_departments().find((x) => x.dept_key === el.value); hr_form.dept_key = el.value; hr_form.dept = d ? d.dept : el.value; hr_form.dept_label = d ? d.dept_label : null; });
+onInput('hrNotes', (el) => { hr_review.notes = el.value; });
+onInput('hrSearch', (el) => { hr_search = el.value; const box = document.getElementById('hrList'); if (box) box.innerHTML = hr_empRows(); });
+for (const [id, key] of [['eFirst', 'first_name'], ['eLast', 'last_name'], ['ePhone', 'phone'], ['eRole', 'role'], ['eStart', 'contract_start'], ['eEnd', 'contract_end'], ['eMgr', 'report_to']]) onInput(id, (el) => { if (hr_edit) hr_edit[key] = el.value; });
+onInput('eDept', (el) => { if (!hr_edit) return; const d = hr_departments().find((x) => x.dept_key === el.value); Object.assign(hr_edit, { dept_key: el.value, dept: d ? d.dept : el.value, dept_label: d ? d.dept_label : null }); });
+
+onSubmit('cand-new', async () => {
+  const errs = R.validateCandidate(hr_form);
+  if (errs.length) { document.getElementById('cErr').innerHTML = `<div class="err" role="alert">${errs.map((e) => t('need_' + e)).join(' · ')}</div>`; return; }
+  await guarded(async () => {
+    const c = { ...hr_form, first_name: hr_form.first_name.trim(), last_name: hr_form.last_name.trim(), phone: hr_form.phone.trim() || null, role: hr_form.role.trim(), proposed_salary: Number(hr_form.proposed_salary) || null,
+      contract_start: hr_form.contract_start || null, contract_end: hr_form.contract_type === 'seasonal' ? hr_form.contract_end : null };
+    await ctx.api.addCandidate(state.user, c);
+    hr_form = hr_blank(); state.view = null; await refresh(); toast(t('saved'));
+  });
+});
+
+on('hr-cand', async (el) => {
+  const c = hr_candById(state.view.id); if (!c) return;
+  const action = el.dataset.do;
+  const extra = { hr_notes: hr_review.notes.trim(), hr_recommendation: hr_review.rec || null };
+  if (action === 'send_approval' && (!extra.hr_notes || !extra.hr_recommendation)) { document.getElementById('hrErr').innerHTML = `<div class="err" role="alert">${t('needNotes')}</div>`; return 'no-render'; }
+  if (action === 'reject' && !extra.hr_notes) { document.getElementById('hrErr').innerHTML = `<div class="err" role="alert">${t('needReason')}</div>`; return 'no-render'; }
+  await guarded(async () => {
+    const next = await ctx.api.decideCandidate(c, action, extra);
+    hr_review = { id: null, notes: '', rec: '' }; state.view = null; await refresh(); toast(t('saved'));
+    if (next === 'gm_pending') notify({ type: 'cand_to_gm', name: c.full_name, role: c.role, request: action === 'ask_gm_interview' ? 'interview' : 'approval' });
+  });
+});
+
+onSubmit('emp-edit', async () => {
+  if (!hr_edit.first_name.trim()) { document.getElementById('eErr').innerHTML = `<div class="err" role="alert">${t('need_name')}</div>`; return; }
+  if (hr_edit.contract_type === 'seasonal' && !hr_edit.contract_end) { document.getElementById('eErr').innerHTML = `<div class="err" role="alert">${t('need_end')}</div>`; return; }
+  await guarded(async () => {
+    const e = hr_edit;
+    await ctx.api.updateEmployee(e.id, { first_name: e.first_name.trim(), last_name: (e.last_name || '').trim(), phone: (e.phone || '').trim(), role: (e.role || '').trim(), dept: e.dept, dept_key: e.dept_key, dept_label: e.dept_label,
+      report_to: e.report_to || null, contract_type: e.contract_type || 'fixed', contract_start: e.contract_type === 'seasonal' ? (e.contract_start || null) : null, contract_end: e.contract_type === 'seasonal' ? e.contract_end : null, active: e.active !== false });
+    hr_edit = null; state.view = { hr: 'emps' }; await refresh(); toast(t('saved'));
+  });
+});
+
+// ------------------------------------------------------------------ GM side
+function candWaiting() { return (state.data.candidates || []).filter((c) => c.status === 'gm_pending' || c.status === 'gm_interview'); }
+
+function candDecisionScreen() {
+  const v = state.view, c = hr_candById(v.id);
+  if (!c || !R.gmCandidateActions(c).length) return `<main>${backBtn('close-item')}<p class="empty">${t('nothingWaiting')}</p></main>`;
+  const rows = [
+    [t('jobTitle'), esc(c.role || '—')], [t('department'), esc(c.dept_label || c.dept_key || '—')], [t('directManager'), esc(hr_nameOf(c.report_to))],
+    [t('contractType'), esc(t(c.contract_type))], ...(c.contract_type === 'seasonal' ? [[t('contractEnd'), `<span class="num">${esc(c.contract_end || '—')}</span>`]] : []),
+    [t('proposedSalary'), c.proposed_salary ? num(c.proposed_salary) : '—'], [t('phone'), `<span class="num">${esc(c.phone || '—')}</span>`],
+    [t('recommendation'), c.hr_recommendation ? esc(t('rec_' + c.hr_recommendation)) : '—'], [t('addedBy'), esc(c.added_by_name || '')],
+  ];
+  const request = c.status === 'gm_interview' ? t('gmWillInterview') : c.gm_request === 'interview' ? t('hrAsksInterview') : t('hrAsksApproval');
+  return `<main>${backBtn('close-item')}<h2>${esc(c.full_name)}</h2><div class="banner">${request}</div>${receipt(t('candidate'), rows)}
+    ${c.hr_notes ? `<div class="card"><small>${t('interviewNotes')}</small><p>${esc(c.hr_notes)}</p></div>` : ''}
+    <div class="card"><div class="field"><label for="gmSalary">${t('approvedSalary')}</label><input id="gmSalary" inputmode="numeric" value="${esc(c.proposed_salary || '')}" autocomplete="off"></div>
+    <div class="field"><label for="gmNote">${t('note')}</label><input id="gmNote" autocomplete="off"></div><div id="gmErr"></div>
+    <div class="stack">${R.gmCandidateActions(c).map((a) => `<button class="btn ${a === 'approve' ? '' : a === 'reject' ? 'danger' : 'ghost'}" data-act="cand-decide" data-do="${a}" ${state.busy ? 'disabled' : ''}>${t('gm_' + a)}</button>`).join('')}</div></div></main>`;
+}
+
+on('cand-decide', async (el) => {
+  const c = hr_candById(state.view.id); if (!c) return;
+  const action = el.dataset.do, note = (document.getElementById('gmNote')?.value || '').trim(), salary = Number(document.getElementById('gmSalary')?.value) || 0;
+  const err = (m) => { document.getElementById('gmErr').innerHTML = `<div class="err" role="alert">${t(m)}</div>`; return 'no-render'; };
+  if (action === 'approve' && salary <= 0) return err('need_salary');
+  if (action === 'reject' && !note) return err('needReason');
+  await guarded(async () => {
+    let employeeId = null;
+    if (action === 'approve') ({ employeeId } = await ctx.api.approveCandidate(state.user, c, salary, note));
+    else await ctx.api.decideCandidate(c, action, { gm_decided_by: state.user.id, gm_note: note });
+    state.view = null; await refresh(); toast(t('saved'));
+    notify({ type: 'cand_decided', action, name: c.full_name, addedBy: c.added_by, employeeId });
+  });
+});
+
 /* ---- screens/home.js ---- */
+
 
 
 
@@ -1335,6 +1832,7 @@ function waitingItems() {
     ...d.loanWaiting.map((x) => ({ kind: 'loan', id: x.id, who: x.emp_name, sub: t('loan'), amount: x.loan_amount })),
     ...d.advWaiting.map((x) => ({ kind: 'adv', id: x.id, who: x.emp_name, sub: `${t('advance')} · ${x.cycle}`, amount: x.amount_requested })),
     ...d.leaveWaiting.map((x) => { const [s, e] = leaveDates(x); return { kind: 'leave', id: x.id, who: x.from_name, sub: t('leave'), dates: `${s} → ${e}` }; }),
+    ...(R.isAdmin(state.user) ? candWaiting().map((x) => ({ kind: 'cand', id: x.id, who: x.full_name, sub: `${t('newHire')} · ${x.role || ''}`, dates: t(x.gm_request === 'interview' || x.status === 'gm_interview' ? 'interviewShort' : 'approvalShort') })) : []),
   ];
 }
 
@@ -1360,6 +1858,7 @@ function homeScreen() {
 
 function decisionScreen() {
   const v = state.view, d = state.data;
+  if (v.kind === 'cand') return candDecisionScreen();
   const item = { loan: d.loanWaiting, adv: d.advWaiting, leave: d.leaveWaiting }[v.kind]?.find((x) => String(x.id) === String(v.id));
   if (!item) return `<main>${backBtn('close-item')}<p class="empty">${t('nothingWaiting')}</p></main>`;
   const who = item.emp_name || item.from_name;
@@ -1437,6 +1936,8 @@ onSubmit('pw', async () => {
 
 
 
+
+
 // Demo mode: ?demo=1, or any copy opened straight from disk (file://) where the live backend can't be reached anyway.
 const demo = new URLSearchParams(location.search).has('demo') || location.protocol === 'file:';
 ctx.api = createApi(demo); ctx.demo = demo;
@@ -1474,7 +1975,7 @@ function header() {
 }
 function tabs() {
   const b = (id, icon, label) => `<button data-act="tab" data-tab="${id}" ${state.tab === id ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
-  return `<nav class="tabs" aria-label="main">${b('home', icons.home, t('home'))}${R.isAdmin(state.user) ? '' : b('requests', icons.req, t('requests'))}${b('tasks', icons.tasks, t('tasks'))}${b('chat', icons.chat, t('chat'))}${b('more', icons.more, t('more'))}</nav>`;
+  return `<nav class="tabs" aria-label="main">${b('home', icons.home, t('home'))}${R.isAdmin(state.user) ? '' : b('requests', icons.req, t('requests'))}${R.isHR(state.user, HR_APPROVER_ID) ? b('hr', icons.hr, t('hrDesk')) : ''}${b('tasks', icons.tasks, t('tasks'))}${b('chat', icons.chat, t('chat'))}${b('more', icons.more, t('more'))}</nav>`;
 }
 function requestsScreen() {
   const v = state.view;
@@ -1492,9 +1993,11 @@ function render() {
   if (state.user.must_change_pw) { $app.innerHTML = header() + pwScreen(true); return; }
   let body;
   if (state.view && state.view.doc) body = docScreen();
+  else if (state.view && state.view.hr) body = hrScreen();
   else if (state.view && state.view.kind) body = decisionScreen();
   else if (state.tab === 'home') body = homeScreen();
   else if (state.tab === 'requests' && !R.isAdmin(state.user)) body = requestsScreen();   // the GM has nobody above to ask
+  else if (state.tab === 'hr' && R.isHR(state.user, HR_APPROVER_ID)) body = hrScreen();
   else if (state.tab === 'tasks') body = tasksScreen();
   else if (state.tab === 'chat') body = chatScreen();
   else body = moreScreen();
