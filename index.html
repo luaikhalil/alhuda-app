@@ -471,7 +471,7 @@ function seasonalEndingSoon(employees, today, days = 14) {
 }
 const contractDaysLeft = (end, today) => Math.round((new Date(end + 'T00:00:00') - new Date(today + 'T00:00:00')) / DAY);
 /** Fields HR may change on an existing employee. Never salary, password, role of authority (emp_type), or approvals. */
-const HR_EDITABLE = ['first_name', 'last_name', 'phone', 'role', 'dept', 'dept_key', 'dept_label', 'report_to', 'contract_type', 'contract_start', 'contract_end', 'active'];
+const HR_EDITABLE = ['first_name', 'last_name', 'phone', 'role', 'dept', 'dept_key', 'dept_label', 'report_to', 'contract_type', 'contract_start', 'contract_end', 'active', 'files_complete'];
 function hrEmployeePatch(input) {
   const out = {};
   for (const k of HR_EDITABLE) if (k in input) out[k] = input[k] === '' ? null : input[k];
@@ -569,6 +569,9 @@ const MORE = {
     allEmployees: "كل الموظفين",
     expired: "منتهي",
     daysUnit: "يوم",
+    filesComplete: "الملفات مكتملة",
+    yes: "نعم",
+    no: "لا",
     firstName: "الاسم الأول",
     lastName: "اسم العائلة",
     phone: "رقم الهاتف",
@@ -663,6 +666,9 @@ const MORE = {
     allEmployees: "All employees",
     expired: "Ended",
     daysUnit: "days",
+    filesComplete: "Files complete",
+    yes: "Yes",
+    no: "No",
     firstName: "First name",
     lastName: "Last name",
     phone: "Phone",
@@ -776,7 +782,7 @@ const strip = ({ password, ...rest }) => rest;
 const newReqId = () => 'REQ-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
 const nowIso = () => new Date().toISOString();
 const pushLog = [];
-const HR_LIST = 'id,first_name,last_name,phone,dept,dept_key,dept_label,role,emp_type,active,report_to,start_date,contract_type,contract_start,contract_end';   // no salary, no password
+const HR_LIST = 'id,first_name,last_name,phone,dept,dept_key,dept_label,role,emp_type,active,report_to,start_date,contract_type,contract_start,contract_end,files_complete';   // no salary, no password
 const monthLabel = (s, e) => `${s} → ${e}`;
 
 // ====================================================================
@@ -1740,6 +1746,7 @@ function hr_employeeScreen(id) {
     <div class="field"><label for="eMgr">${t('directManager')}</label><select id="eMgr"><option value="">—</option>${hr_mgrOpts(f.report_to)}</select></div>
     <div class="field"><label>${t('contractType')}</label>${seg2('contract_type', [['fixed', t('fixed')], ['seasonal', t('seasonal')]], f.contract_type || 'fixed')}</div>
     ${seas ? `<div class="two"><div class="field"><label for="eStart">${t('contractStart')}</label><input id="eStart" type="date" value="${esc(f.contract_start || '')}"></div><div class="field"><label for="eEnd">${t('contractEnd')}</label><input id="eEnd" type="date" value="${esc(f.contract_end || '')}"></div></div>` : ''}
+    <div class="field"><label>${t('filesComplete')}</label>${seg2('files_complete', [['true', t('yes')], ['false', t('no')]], f.files_complete === true)}</div>
     <div class="field"><label>${t('status')}</label>${seg2('active', [['true', t('active')], ['false', t('inactive')]], f.active !== false)}</div>
     <p class="hint">${t('hrCannotSalary')}</p><div id="eErr"></div><button class="btn gold" ${state.busy ? 'disabled' : ''}>${t('save')}</button></form></main>`;
 }
@@ -1751,7 +1758,7 @@ on('hr-open-cand', (el) => { hr_review = { id: null, notes: '', rec: '' }; state
 on('hr-emps', () => { hr_search = ''; state.view = { hr: 'emps' }; });
 on('hr-open-emp', (el) => { hr_edit = null; state.view = { hr: 'emp', id: el.dataset.id }; });
 on('hr-seg', (el) => { hr_form[el.dataset.name] = el.dataset.v; });
-on('hr-eseg', (el) => { const k = el.dataset.name, v = el.dataset.v; hr_edit[k] = k === 'active' ? v === 'true' : v; });
+on('hr-eseg', (el) => { const k = el.dataset.name, v = el.dataset.v; hr_edit[k] = (k === 'active' || k === 'files_complete') ? v === 'true' : v; });
 on('hr-rec', (el) => { hr_review.rec = el.dataset.v; document.querySelectorAll('[data-act=hr-rec]').forEach((b) => b.setAttribute('aria-pressed', String(b === el))); return 'no-render'; });
 for (const [id, key] of [['cFirst', 'first_name'], ['cLast', 'last_name'], ['cPhone', 'phone'], ['cRole', 'role'], ['cSal', 'proposed_salary'], ['cStart', 'contract_start'], ['cEnd', 'contract_end'], ['cMgr', 'report_to']]) onInput(id, (el) => { hr_form[key] = el.value; });
 onInput('cDept', (el) => { const d = hr_departments().find((x) => x.dept_key === el.value); hr_form.dept_key = el.value; hr_form.dept = d ? d.dept : el.value; hr_form.dept_label = d ? d.dept_label : null; });
@@ -1790,7 +1797,7 @@ onSubmit('emp-edit', async () => {
   await guarded(async () => {
     const e = hr_edit;
     await ctx.api.updateEmployee(e.id, { first_name: e.first_name.trim(), last_name: (e.last_name || '').trim(), phone: (e.phone || '').trim(), role: (e.role || '').trim(), dept: e.dept, dept_key: e.dept_key, dept_label: e.dept_label,
-      report_to: e.report_to || null, contract_type: e.contract_type || 'fixed', contract_start: e.contract_type === 'seasonal' ? (e.contract_start || null) : null, contract_end: e.contract_type === 'seasonal' ? e.contract_end : null, active: e.active !== false });
+      report_to: e.report_to || null, contract_type: e.contract_type || 'fixed', contract_start: e.contract_type === 'seasonal' ? (e.contract_start || null) : null, contract_end: e.contract_type === 'seasonal' ? e.contract_end : null, active: e.active !== false, files_complete: e.files_complete === true });
     hr_edit = null; state.view = { hr: 'emps' }; await refresh(); toast(t('saved'));
   });
 });
