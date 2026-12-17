@@ -243,6 +243,17 @@ function validateLoan(emp, amount, months) {
   return errs;
 }
 
+/** Managers go to the GM directly. Everyone else goes accounting manager first, then the GM. */
+const goesToGM = (e) => e?.emp_type === 'manager' || e?.emp_type === 'admin';
+const initialApprovalStatus = (e) => (goesToGM(e) ? LOAN_STATUS.GM : LOAN_STATUS.PENDING);
+/** Steps shown for a loan/advance. Staff: sent, accounting, GM. Managers skip accounting: sent, GM. keys are i18n keys. */
+function approvalSteps(x) {
+  const s = normLoanStatus(x.status);
+  const gmOnly = !x.accounting_by_name && s !== LOAN_STATUS.PENDING;
+  const keys = gmOnly ? ['step_sent', 'step_gm'] : ['step_sent', 'step_acc', 'step_gm'];
+  const cur = s === LOAN_STATUS.REJECTED ? -1 : s === LOAN_STATUS.APPROVED ? keys.length : s === LOAN_STATUS.GM && !gmOnly ? 2 : 1;
+  return { keys, cur };
+}
 /** Next status after an approver acts. Returns null if this person can't act on this loan now. */
 function nextLoanStatus(loan, stage, approve) {
   const s = normLoanStatus(loan.status);
@@ -258,7 +269,7 @@ function loanProgress(loan) {
 
 // =====================================================================
 // Same approval shape for loans and salary advances (HR is not involved)
-// Employee -> Accounting manager -> GM
+// Staff -> Accounting manager -> GM (final).  Managers -> GM directly.
 // =====================================================================
 const nextApprovalStatus = nextLoanStatus;
 
@@ -323,9 +334,9 @@ function validateLeave(start, end, reason) {
   if (!String(reason || '').trim()) errs.push('reason');
   return errs;
 }
-/** Who gets a new leave request first: the employee's direct manager, otherwise the GM. */
+/** Who gets a new leave request first: the employee's direct manager, otherwise the GM. Managers always go to the GM. */
 function leaveStart(emp, gmId) {
-  return { status: LEAVE_STATUS.MANAGER, for_manager: emp.report_to || gmId };
+  return { status: LEAVE_STATUS.MANAGER, for_manager: goesToGM(emp) ? gmId : (emp.report_to || gmId) };
 }
 /** Which step this person may act on right now ('manager' | 'hr' | null). */
 function leaveStage(req, actor, hrId) {
@@ -337,7 +348,15 @@ function nextLeaveStatus(req, actor, hrId, approve) {
   const stage = leaveStage(req, actor, hrId);
   if (!stage) return null;
   if (!approve) return LEAVE_STATUS.REJECTED;
-  return stage === 'manager' ? LEAVE_STATUS.HR : LEAVE_STATUS.APPROVED;
+  // The GM's approval is final: no HR step after it.
+  return stage === 'manager' && !isAdmin(actor) ? LEAVE_STATUS.HR : LEAVE_STATUS.APPROVED;
+}
+/** Steps to show: requests that were decided by the GM have no HR step. */
+function leaveSteps(req, gmId) {
+  const gm = sameId(req.for_manager, gmId);
+  const keys = gm ? ['step_sent', 'step_gm'] : ['step_sent', 'lstep_manager', 'lstep_hr'];
+  const cur = req.status === LEAVE_STATUS.REJECTED ? -1 : req.status === LEAVE_STATUS.APPROVED ? keys.length : req.status === LEAVE_STATUS.HR ? 2 : 1;
+  return { keys, cur };
 }
 function leaveProgress(req) {
   return { pending_manager: 0, pending_hr: 1, approved: 2, rejected: -1 }[req.status] ?? 0;
@@ -460,7 +479,7 @@ function hrEmployeePatch(input) {
   return out;
 }
 
-const R = {normId,sameId,DAY,daysWorked,hasWorked6Months,isAdmin,isAccountingManager,loanApproverStage,LOAN_MAX_MONTHS,LOAN_MAX_SALARY_MULTIPLE,LOAN_STATUS,normLoanStatus,isActiveLoan,loanDeduction,maxLoan,loanState,validateLoan,nextLoanStatus,loanProgress,nextApprovalStatus,ADVANCE_WINDOWS,advanceCycle,nextAdvanceOpening,advanceLimit,advanceAlreadyRequested,validateAdvance,LEAVE_STATUS,LEAVE_MAX_DAYS,leaveDays,validateLeave,leaveStart,leaveStage,nextLeaveStatus,leaveProgress,haversine,checkGeofence,todayStr,workedMs,isClockedIn,TASK_STATUS,TASK_PRIORITY,canAssignTasks,assignableEmployees,nextTaskStatus,taskIsOverdue,isGroupMember,unseenCount,isHR,CAND_STATUS,CAND_OPEN,hrCandidateActions,gmCandidateActions,candidatePatch,validateCandidate,nextEmployeeId,initialsOf,employeeFromCandidate,seasonalEndingSoon,contractDaysLeft,HR_EDITABLE,hrEmployeePatch};
+const R = {normId,sameId,DAY,daysWorked,hasWorked6Months,isAdmin,isAccountingManager,loanApproverStage,LOAN_MAX_MONTHS,LOAN_MAX_SALARY_MULTIPLE,LOAN_STATUS,normLoanStatus,isActiveLoan,loanDeduction,maxLoan,loanState,validateLoan,goesToGM,initialApprovalStatus,approvalSteps,nextLoanStatus,loanProgress,nextApprovalStatus,ADVANCE_WINDOWS,advanceCycle,nextAdvanceOpening,advanceLimit,advanceAlreadyRequested,validateAdvance,LEAVE_STATUS,LEAVE_MAX_DAYS,leaveDays,validateLeave,leaveStart,leaveStage,nextLeaveStatus,leaveSteps,leaveProgress,haversine,checkGeofence,todayStr,workedMs,isClockedIn,TASK_STATUS,TASK_PRIORITY,canAssignTasks,assignableEmployees,nextTaskStatus,taskIsOverdue,isGroupMember,unseenCount,isHR,CAND_STATUS,CAND_OPEN,hrCandidateActions,gmCandidateActions,candidatePatch,validateCandidate,nextEmployeeId,initialsOf,employeeFromCandidate,seasonalEndingSoon,contractDaysLeft,HR_EDITABLE,hrEmployeePatch};
 
 /* ---- i18n.js ---- */
 const S = {
@@ -783,7 +802,7 @@ function demoApi() {
     async loansFor(empId) { return db.loans.filter((l) => sameId(l.emp_id, empId)); },
     async loansWaiting(stage) { const w = stage === 'accounting' ? 'pending' : 'gm_pending'; return db.loans.filter((l) => normLoanStatus(l.status) === w); },
     async submitLoan(emp, amount, months) {
-      db.loans.push({ id: nid('d'), emp_id: emp.id, emp_name: fullName(emp), dept_label: emp.dept_label, loan_amount: Number(amount), months_to_pay: Number(months), monthly_deduction: loanDeduction(amount, months), status: 'pending', created_at: nowIso() });
+      db.loans.push({ id: nid('d'), emp_id: emp.id, emp_name: fullName(emp), dept_label: emp.dept_label, loan_amount: Number(amount), months_to_pay: Number(months), monthly_deduction: loanDeduction(amount, months), status: initialApprovalStatus(emp), created_at: nowIso() });
     },
     async decideLoan(loan, user, stage, approve, reason, signature) {
       const next = nextApprovalStatus(loan, stage, approve); if (!next) throw new Error('not allowed');
@@ -826,7 +845,7 @@ function demoApi() {
     async advancesWaiting(stage) { const w = stage === 'accounting' ? 'pending' : 'gm_pending'; return db.advances.filter((a) => a.status === w); },
     async submitAdvance(emp, amount, note, limit) {
       const now = new Date(); const cycle = advanceCycle(now.getDate());
-      db.advances.push({ id: nid('a'), emp_id: emp.id, emp_name: fullName(emp), dept: emp.dept_key, dept_label: emp.dept_label, amount_requested: Number(amount), note, cycle, cycle_month: now.getMonth() + 1, cycle_year: now.getFullYear(), status: 'pending', salary_at_request: limit.salary, max_allowed: limit.max, created_at: nowIso() });
+      db.advances.push({ id: nid('a'), emp_id: emp.id, emp_name: fullName(emp), dept: emp.dept_key, dept_label: emp.dept_label, amount_requested: Number(amount), note, cycle, cycle_month: now.getMonth() + 1, cycle_year: now.getFullYear(), status: initialApprovalStatus(emp), salary_at_request: limit.salary, max_allowed: limit.max, created_at: nowIso() });
     },
     async decideAdvance(adv, user, stage, approve, signature) {
       const next = nextApprovalStatus(adv, stage, approve); if (!next) throw new Error('not allowed');
@@ -895,7 +914,7 @@ function liveApi() {
     },
     async submitLoan(emp, amount, months) {
       const now = new Date();
-      ok(await sb.from('salary_loans').insert({ emp_id: emp.id, emp_name: fullName(emp), dept: emp.dept, dept_label: emp.dept_label, loan_amount: Number(amount), months_to_pay: Number(months), monthly_deduction: loanDeduction(amount, months), status: 'pending', cycle_month: now.getMonth() + 1, cycle_year: now.getFullYear() }));
+      ok(await sb.from('salary_loans').insert({ emp_id: emp.id, emp_name: fullName(emp), dept: emp.dept, dept_label: emp.dept_label, loan_amount: Number(amount), months_to_pay: Number(months), monthly_deduction: loanDeduction(amount, months), status: initialApprovalStatus(emp), cycle_month: now.getMonth() + 1, cycle_year: now.getFullYear() }));
     },
     async decideLoan(loan, user, stage, approve, reason, signature) {
       const next = nextApprovalStatus(loan, stage, approve); if (!next) throw new Error('not allowed');
@@ -952,7 +971,7 @@ function liveApi() {
       ok(await sb.from('salary_advances').insert({
         emp_id: emp.id, emp_name: fullName(emp), dept: emp.dept_key || emp.dept || '', dept_label: emp.dept_label || '',
         report_to_id: mgr, amount_requested: Number(amount), note: note || '',
-        cycle: advanceCycle(now.getDate()), cycle_month: now.getMonth() + 1, cycle_year: now.getFullYear(), status: 'pending',
+        cycle: advanceCycle(now.getDate()), cycle_month: now.getMonth() + 1, cycle_year: now.getFullYear(), status: initialApprovalStatus(emp),
         salary_at_request: limit.salary, days_worked: limit.days, daily_rate: Math.round(limit.dailyRate),
         earned_at_request: Math.round(limit.earned), prev_advances: limit.prev, max_allowed: limit.max,
       }));
@@ -1039,8 +1058,8 @@ function planPush(evt, dir) {
   const toAccounting = () => dir.filter((e) => e.active !== false && isAccountingManager(e));
   const toGM = () => dir.filter((e) => e.active !== false && (isAdmin(e) || sameId(e.id, GM_ID)));
   switch (evt.type) {
-    case 'loan_new': add(toAccounting(), 'طلب قرض جديد', `${evt.name} — ${yer(evt.amount)}`); break;
-    case 'adv_new': add(toAccounting(), 'طلب سلفة جديد', `${evt.name} — ${yer(evt.amount)}`); break;
+    case 'loan_new': add(evt.toGm ? toGM() : toAccounting(), 'طلب قرض جديد', `${evt.name} — ${yer(evt.amount)}`); break;
+    case 'adv_new': add(evt.toGm ? toGM() : toAccounting(), 'طلب سلفة جديد', `${evt.name} — ${yer(evt.amount)}`); break;
     case 'loan_decided':
     case 'adv_decided': {
       const what = evt.type === 'loan_decided' ? 'القرض' : 'السلفة';
@@ -1204,7 +1223,6 @@ function loanChip(l) {
   const s = R.normLoanStatus(l.status);
   return chip(t('s_' + s), s === 'approved' ? 'ok' : s === 'rejected' ? 'no' : 'wait');
 }
-const loanStep = (l) => { const p = R.loanProgress(l); return p === -1 ? -1 : p === 2 ? 3 : p + 1; };
 
 function loanReceipt(l, title) {
   const rejected = R.normLoanStatus(l.status) === 'rejected';
@@ -1213,7 +1231,7 @@ function loanReceipt(l, title) {
     [t('months'), `<b>${l.months_to_pay} ${t('mo')}</b>`],
     [t('perMonth'), `<b>${num(l.monthly_deduction)} ${t('ryal')}</b>`],
     ['', loanChip(l)],
-  ], steps([t('step_sent'), t('step_acc'), t('step_gm')], loanStep(l)) +
+  ], steps(R.approvalSteps(l).keys.map((k) => t(k)), R.approvalSteps(l).cur) +
     (rejected && l.rejection_reason ? `<p class="hint" style="margin-top:10px">${t('rejectedWhy')}: ${esc(l.rejection_reason)}</p>` : '') +
     (R.normLoanStatus(l.status) === 'approved' ? printBtn('loan', l.id) : ''));
 }
@@ -1260,7 +1278,7 @@ onSubmit('loan', async () => {
   await guarded(async () => {
     await ctx.api.submitLoan(state.user, loanForm.amount, loanForm.months);
     const amount = loanForm.amount; loanForm.amount = ''; await refresh(); state.tab = 'home'; state.view = null; toast(t('sent'));
-    notify({ type: 'loan_new', name: fullName(state.user), amount });
+    notify({ type: 'loan_new', name: fullName(state.user), amount, toGm: R.goesToGM(state.user) });
   });
 });
 
@@ -1277,7 +1295,6 @@ function advChip(a) {
   const s = R.normLoanStatus(a.status);
   return chip(t('s_' + s), s === 'approved' ? 'ok' : s === 'rejected' ? 'no' : 'wait');
 }
-const advStep = (a) => { const p = R.loanProgress(a); return p === -1 ? -1 : p === 2 ? 3 : p + 1; };
 
 function advReceipt(a, title) {
   return receipt(title, [
@@ -1285,7 +1302,7 @@ function advReceipt(a, title) {
     ...(a.amount_approved != null ? [[t('approved'), `<b>${num(a.amount_approved)} ${t('ryal')}</b>`]] : []),
     [t('cycleOf'), `<b>${a.cycle}</b>`],
     ['', advChip(a)],
-  ], steps([t('step_sent'), t('step_acc'), t('step_gm')], advStep(a)) + (a.status === 'approved' ? printBtn('adv', a.id) : ''));
+  ], steps(R.approvalSteps(a).keys.map((k) => t(k)), R.approvalSteps(a).cur) + (a.status === 'approved' ? printBtn('adv', a.id) : ''));
 }
 
 function advScreen() {
@@ -1323,7 +1340,7 @@ onSubmit('advance', async () => {
   await guarded(async () => {
     await ctx.api.submitAdvance(u, advForm.amount, advForm.note, R.advanceLimit(u, state.data.advances));
     const amount = advForm.amount; advForm.amount = ''; advForm.note = ''; await refresh(); state.view = null; state.tab = 'home'; toast(t('advSent'));
-    notify({ type: 'adv_new', name: fullName(u), amount });
+    notify({ type: 'adv_new', name: fullName(u), amount, toGm: R.goesToGM(u) });
   });
 });
 
@@ -1336,7 +1353,6 @@ onSubmit('advance', async () => {
 
 
 const leaveForm = { start: '', end: '', reason: '' };
-const leaveStep = (r) => { const p = R.leaveProgress(r); return p === -1 ? -1 : p === 2 ? 3 : p + 1; };
 
 function leaveChip(r) { return chip(t('ls_' + r.status), r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'no' : 'wait'); }
 function leaveDates(r) {
@@ -1349,7 +1365,7 @@ function leaveReceipt(r, title) {
   return receipt(title, [
     [t('leaveFrom'), `<b class="num">${esc(s)}</b>`], [t('leaveTo'), `<b class="num">${esc(e)}</b>`],
     ...(days ? [[t('days'), `<b>${days}</b>`]] : []), ['', leaveChip(r)],
-  ], steps([t('step_sent'), t('lstep_manager'), t('lstep_hr')], leaveStep(r)));
+  ], steps(R.leaveSteps(r, GM_ID).keys.map((k) => t(k)), R.leaveSteps(r, GM_ID).cur));
 }
 
 function leaveScreen() {
@@ -1604,7 +1620,7 @@ function docScreen() {
     <table><tr><th>${t('empId')}</th><td class="num">${esc(x.emp_id)}</td></tr><tr><th>${t('name')}</th><td>${esc(x.emp_name)}</td></tr>
     <tr><th></th><td>${esc(x.dept_label || '')}</td></tr>${rows.map(([l, val]) => `<tr><th>${l}</th><td class="num">${val}</td></tr>`).join('')}
     <tr><th>${t('date')}</th><td class="num">${when(x.created_at)}</td></tr></table>
-    <div class="sigs">${sigBox(t('step_acc'), x.accounting_by_name, x.accounting_at, x.acc_signature)}${sigBox(t('step_gm'), gmName, gmAt, x.gm_signature)}</div></article></main>`;
+    <div class="sigs">${x.accounting_by_name ? sigBox(t('step_acc'), x.accounting_by_name, x.accounting_at, x.acc_signature) : ''}${gmName || x.gm_signature ? sigBox(t('step_gm'), gmName, gmAt, x.gm_signature) : ''}</div></article></main>`;
 }
 on('open-doc', (el) => { state.view = { doc: el.dataset.kind, id: el.dataset.id }; });
 on('close-doc', () => { state.view = null; });
