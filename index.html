@@ -398,6 +398,8 @@ const taskIsOverdue = (t, now = new Date()) =>
   t.status !== 'completed' && !!t.due_date && new Date(t.due_date + 'T23:59:59') < now;
 
 // ---- chat ----
+/** Announcement groups: only the GM, managers and HR can post; everyone else reads. */
+const canPostInGroup = (g, u, hrId) => g?.type !== 'announcement' || !!u && (u.emp_type === 'admin' || u.emp_type === 'manager' || sameId(u.id, hrId));
 const isGroupMember = (g, uid) => (g?.members || []).some((m) => sameId(m.id, uid));
 const unseenCount = (messages, uid) =>
   (messages || []).filter((m) => !sameId(m.sender_id, uid) && !(m.seen_by || []).some((x) => sameId(x, uid))).length;
@@ -479,7 +481,7 @@ function hrEmployeePatch(input) {
   return out;
 }
 
-const R = {normId,sameId,DAY,daysWorked,hasWorked6Months,isAdmin,isAccountingManager,loanApproverStage,LOAN_MAX_MONTHS,LOAN_MAX_SALARY_MULTIPLE,LOAN_STATUS,normLoanStatus,isActiveLoan,loanDeduction,maxLoan,loanState,validateLoan,goesToGM,initialApprovalStatus,approvalSteps,nextLoanStatus,loanProgress,nextApprovalStatus,ADVANCE_WINDOWS,advanceCycle,nextAdvanceOpening,advanceLimit,advanceAlreadyRequested,validateAdvance,LEAVE_STATUS,LEAVE_MAX_DAYS,leaveDays,validateLeave,leaveStart,leaveStage,nextLeaveStatus,leaveSteps,leaveProgress,haversine,checkGeofence,todayStr,workedMs,isClockedIn,TASK_STATUS,TASK_PRIORITY,canAssignTasks,assignableEmployees,nextTaskStatus,taskIsOverdue,isGroupMember,unseenCount,isHR,CAND_STATUS,CAND_OPEN,hrCandidateActions,gmCandidateActions,candidatePatch,validateCandidate,nextEmployeeId,initialsOf,employeeFromCandidate,seasonalEndingSoon,contractDaysLeft,HR_EDITABLE,hrEmployeePatch};
+const R = {normId,sameId,DAY,daysWorked,hasWorked6Months,isAdmin,isAccountingManager,loanApproverStage,LOAN_MAX_MONTHS,LOAN_MAX_SALARY_MULTIPLE,LOAN_STATUS,normLoanStatus,isActiveLoan,loanDeduction,maxLoan,loanState,validateLoan,goesToGM,initialApprovalStatus,approvalSteps,nextLoanStatus,loanProgress,nextApprovalStatus,ADVANCE_WINDOWS,advanceCycle,nextAdvanceOpening,advanceLimit,advanceAlreadyRequested,validateAdvance,LEAVE_STATUS,LEAVE_MAX_DAYS,leaveDays,validateLeave,leaveStart,leaveStage,nextLeaveStatus,leaveSteps,leaveProgress,haversine,checkGeofence,todayStr,workedMs,isClockedIn,TASK_STATUS,TASK_PRIORITY,canAssignTasks,assignableEmployees,nextTaskStatus,taskIsOverdue,canPostInGroup,isGroupMember,unseenCount,isHR,CAND_STATUS,CAND_OPEN,hrCandidateActions,gmCandidateActions,candidatePatch,validateCandidate,nextEmployeeId,initialsOf,employeeFromCandidate,seasonalEndingSoon,contractDaysLeft,HR_EDITABLE,hrEmployeePatch};
 
 /* ---- i18n.js ---- */
 const S = {
@@ -569,6 +571,7 @@ const MORE = {
     allEmployees: "كل الموظفين",
     expired: "منتهي",
     daysUnit: "يوم",
+    announceOnly: "هذه المجموعة للإعلانات: الإدارة والمدراء فقط يكتبون فيها.",
     filesComplete: "الملفات مكتملة",
     yes: "نعم",
     no: "لا",
@@ -666,6 +669,7 @@ const MORE = {
     allEmployees: "All employees",
     expired: "Ended",
     daysUnit: "days",
+    announceOnly: "Announcements only: the GM, managers and HR post here.",
     filesComplete: "Files complete",
     yes: "Yes",
     no: "No",
@@ -759,6 +763,7 @@ const demoTasks = [
 ];
 const demoGroups = [
   { id: 'grp-001', name: 'الطابق الأرضي', icon: '🛒', created_by: '020', members: [{ id: '020', name: 'ياسين قاسم' }, { id: '048', name: 'أحمد حسن' }] },
+  { id: 'grp-all', name: 'كل الموظفين', icon: '📢', type: 'announcement', created_by: '001', members: [{ id: '001', name: 'لؤي الجبل' }, { id: '020', name: 'ياسين قاسم' }, { id: '048', name: 'أحمد حسن' }, { id: '077', name: 'سالم ناصر' }] },
 ];
 const demoMessages = [
   { id: 'm1', group_id: 'grp-001', sender_id: '020', sender_name: 'ياسين قاسم', text: 'صباح الخير، الشحنة وصلت.', seen_by: ['020'], created_at: '2026-12-16T05:00:00Z' },
@@ -1532,6 +1537,7 @@ onSubmit('task', async () => {
 
 
 
+
 let openGroup = null, msgs = [], draft = '', pollTimer = null;
 const hm = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
@@ -1548,7 +1554,8 @@ function conversation() {
       <small class="meta num">${hm(m.created_at)}${mineMsg && seen ? ` · ${t('seenBy')} ${seen}` : ''}</small></div>`;
   }).join('') : `<p class="empty">${t('noMessages')}</p>`;
   return `<main class="chatpage">${backBtn('close-group')}<h2>${esc(openGroup.name)}</h2><div class="msgs" id="msgs">${bubbles}</div>
-    <form class="composer" data-form="chat"><input id="chatText" autocomplete="off" placeholder="${t('typeMessage')}" value="${esc(draft)}"><button class="btn gold small" ${state.busy ? 'disabled' : ''}>${t('send')}</button></form></main>`;
+    ${R.canPostInGroup(openGroup, state.user, HR_APPROVER_ID) ? '' : `<p class="hint" style="text-align:center;padding:10px">${t('announceOnly')}</p>`}
+    <form class="composer" data-form="chat" ${R.canPostInGroup(openGroup, state.user, HR_APPROVER_ID) ? '' : 'hidden'}><input id="chatText" autocomplete="off" placeholder="${t('typeMessage')}" value="${esc(draft)}"><button class="btn gold small" ${state.busy ? 'disabled' : ''}>${t('send')}</button></form></main>`;
 }
 function chatAfterRender() { const el = document.getElementById('msgs'); if (el) el.scrollTop = el.scrollHeight; }
 
@@ -1569,7 +1576,7 @@ on('open-group', async (el) => {
 on('close-group', () => { openGroup = null; clearInterval(pollTimer); rerender(); });
 onInput('chatText', (el) => { draft = el.value; });
 onSubmit('chat', async () => {
-  const text = draft.trim(); if (!text) return;
+  const text = draft.trim(); if (!text || !R.canPostInGroup(openGroup, state.user, HR_APPROVER_ID)) return;
   await guarded(async () => {
     await ctx.api.sendMessage(state.user, openGroup.id, text); draft = ''; await load();
     notify({ type: 'chat', group: openGroup.name, members: (openGroup.members || []).map((m) => m.id), senderId: state.user.id, sender: fullName(state.user), text });
