@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1A2230">
-<title>الهدى أدفانس · v2</title>
+<title>الهدى للموظفين</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -166,7 +166,7 @@ const SUPABASE_URL = "https://vecqselsvubtqxzllonk.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZlY3FzZWxzdnVidHF4emxsb25rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU2NzY3ODIsImV4cCI6MjA5MTI1Mjc4Mn0.x9HJfCFFlJ1nryMTT9tEMTmfi4qpjNFUhLKDAp9A14c";
 const LIVE_URL = "https://staff.alhudaadvance.com/";
 // People the workflows depend on. Change here, not inside the screens.
-const GM_ID = "ADM-001";
+const GM_ID = "001";
 const HR_APPROVER_ID = "144";   // final approver for leave (the old app hard-coded this too)
 
 /* ---- rules.js ---- */
@@ -384,7 +384,7 @@ const S = {
     app: 'الهدى للموظفين', brand: 'هايبر ماركت الهدى أدفانس',
     empId: 'رقم الموظف', password: 'كلمة المرور', signIn: 'تسجيل الدخول', signOut: 'تسجيل الخروج',
     badLogin: 'رقم الموظف أو كلمة المرور غير صحيحة.', netErr: 'تعذّر الاتصال. تحقق من الإنترنت وحاول مرة أخرى.',
-    demoNote: 'وضع تجريبي: بيانات وهمية فقط', demoHint: 'جرّب: 048 (موظف) · 012 (مدير المحاسبة) · ADM-001 (المدير العام)، وكلمة المرور demo',
+    demoNote: 'وضع تجريبي: بيانات وهمية فقط', demoHint: 'جرّب: 048 (موظف) · 012 (مدير المحاسبة) · 001 (المدير العام)، وكلمة المرور demo',
     hello: 'أهلاً', home: 'الرئيسية', requests: 'الطلبات', more: 'المزيد', language: 'English',
     needsYou: 'بانتظار توقيعك', nothingWaiting: 'لا توجد طلبات بانتظارك.',
     myLoan: 'قرضي', noLoan: 'لا يوجد قرض حالي', requestLoan: 'طلب قرض',
@@ -405,7 +405,7 @@ const S = {
     app: 'Alhuda Staff', brand: 'Alhuda Advance Hypermarket',
     empId: 'Employee ID', password: 'Password', signIn: 'Sign in', signOut: 'Sign out',
     badLogin: 'Employee ID or password is wrong.', netErr: "Couldn't connect. Check your internet and try again.",
-    demoNote: 'Demo mode: sample data only', demoHint: 'Try 048 (employee) · 012 (accounting manager) · ADM-001 (GM), password demo',
+    demoNote: 'Demo mode: sample data only', demoHint: 'Try 048 (employee) · 012 (accounting manager) · 001 (GM), password demo',
     hello: 'Hello', home: 'Home', requests: 'Requests', more: 'More', language: 'العربية',
     needsYou: 'Waiting for your signature', nothingWaiting: 'Nothing is waiting for you.',
     myLoan: 'My loan', noLoan: 'No current loan', requestLoan: 'Request a loan',
@@ -497,9 +497,9 @@ const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const demoEmployees = [
   { id: '048', first_name: 'أحمد', last_name: 'حسن', dept: 'Ground Floor · Grocery', dept_key: 'gf', dept_label: 'الطابق الأرضي', role: 'بائع', emp_type: 'employee', report_to: '020', active: true, init: 'أح', salary: 120000, files_complete: true, start_date: '2025-02-01', password: 'demo' },
   { id: '012', first_name: 'أنور', last_name: 'علي', dept: 'Office · Accounting', dept_key: 'accounting', dept_label: 'المحاسبة', role: 'مدير المحاسبة', emp_type: 'manager', active: true, init: 'أن', salary: 300000, files_complete: true, start_date: '2023-01-01', password: 'demo' },
-  { id: 'ADM-001', first_name: 'لؤي', last_name: 'الجبل', dept: 'Office', dept_key: 'office', dept_label: 'الإدارة', role: 'المدير العام', emp_type: 'admin', active: true, init: 'لؤ', salary: 0, files_complete: true, start_date: '2020-01-01', password: 'demo' },
-  { id: '020', first_name: 'ياسين', last_name: 'قاسم', dept: 'Ground Floor · Grocery', dept_key: 'gf', dept_label: 'الطابق الأرضي', role: 'مدير الطابق الأرضي', emp_type: 'manager', report_to: 'ADM-001', active: true, init: 'يا', salary: 250000, files_complete: true, start_date: '2022-01-01', password: 'demo' },
-  { id: '144', first_name: 'هدى', last_name: 'صالح', dept: 'Office · HR', dept_key: 'hr', dept_label: 'الموارد البشرية', role: 'مسؤول الموارد البشرية', emp_type: 'dept_officer', report_to: 'ADM-001', active: true, init: 'هد', salary: 200000, files_complete: true, start_date: '2023-01-01', password: 'demo' },
+  { id: '001', first_name: 'لؤي', last_name: 'الجبل', dept: 'Office', dept_key: 'office', dept_label: 'الإدارة', role: 'المدير العام', emp_type: 'admin', active: true, init: 'لؤ', salary: 0, files_complete: true, start_date: '2020-01-01', password: 'demo' },
+  { id: '020', first_name: 'ياسين', last_name: 'قاسم', dept: 'Ground Floor · Grocery', dept_key: 'gf', dept_label: 'الطابق الأرضي', role: 'مدير الطابق الأرضي', emp_type: 'manager', report_to: '001', active: true, init: 'يا', salary: 250000, files_complete: true, start_date: '2022-01-01', password: 'demo' },
+  { id: '144', first_name: 'هدى', last_name: 'صالح', dept: 'Office · HR', dept_key: 'hr', dept_label: 'الموارد البشرية', role: 'مسؤول الموارد البشرية', emp_type: 'dept_officer', report_to: '001', active: true, init: 'هد', salary: 200000, files_complete: true, start_date: '2023-01-01', password: 'demo' },
   { id: '077', first_name: 'سالم', last_name: 'ناصر', dept: 'Warehouse', dept_key: 'warehouse', dept_label: 'المخزن', role: 'أمين مخزن', emp_type: 'employee', report_to: '012', active: true, init: 'سا', salary: 100000, files_complete: true, start_date: '2024-03-01', password: 'demo' },
 ];
 const demoLoans = [
@@ -524,7 +524,7 @@ const demoMessages = [
 
 // One list of columns. Add a new employee column here, nowhere else.
 // (fcm_token stays in the list while the push Edge Function expects tokens from the app.)
-const EMP_FIELDS = 'id,first_name,last_name,dept,dept_key,dept_label,role,emp_type,active,init,fcm_token,location,location_label,phone,salary,report_to,files_complete,start_date,must_change_pw,prefer_lang';
+const EMP_FIELDS = 'id,first_name,last_name,dept,dept_key,dept_label,role,emp_type,active,init,fcm_token,location,location_label,phone,salary,report_to,files_complete,start_date,must_change_pw';
 const EMP_DIRECTORY = 'id,first_name,last_name,dept,dept_key,dept_label,role,emp_type,active,init,fcm_token,report_to';
 const fullName = (e) => `${e.first_name || ''} ${e.last_name || ''}`.trim();
 const strip = ({ password, ...rest }) => rest;
@@ -651,7 +651,7 @@ function liveApi() {
       const next = nextApprovalStatus(loan, stage, approve); if (!next) throw new Error('not allowed');
       const at = nowIso(), patch = { status: next };
       if (stage === 'accounting') Object.assign(patch, { accounting_by_id: user.id, accounting_by_name: fullName(user), accounting_at: at, ...(signature ? { acc_signature: signature } : {}) });
-      else Object.assign(patch, { gm_by_id: user.id, gm_by_name: fullName(user), gm_at: at, ...(signature ? { gm_signature: signature } : {}) });
+      else Object.assign(patch, { gm_by_id: user.id, gm_name: fullName(user), gm_at: at, ...(signature ? { gm_signature: signature } : {}) });
       if (!approve) patch.rejection_reason = reason || '';
       await guardedUpdate('salary_loans', loan, patch);
       return next;
@@ -681,7 +681,7 @@ function liveApi() {
       const next = nextApprovalStatus(adv, stage, approve); if (!next) throw new Error('not allowed');
       const at = nowIso(), patch = { status: next };
       if (stage === 'accounting') Object.assign(patch, { accounting_by_id: user.id, accounting_by_name: fullName(user), accounting_at: at, ...(signature ? { acc_signature: signature } : {}) });
-      else Object.assign(patch, { approved_by_id: user.id, approved_by_name: fullName(user), approved_at: at, ...(signature ? { gm_signature: signature } : {}), ...(approve ? { amount_approved: adv.amount_requested } : {}) });
+      else Object.assign(patch, { approved_by_id: user.id, approved_by_name: fullName(user), gm_approved_at: at, ...(signature ? { gm_signature: signature } : {}), ...(approve ? { amount_approved: adv.amount_requested } : {}) });
       await guardedUpdate('salary_advances', adv, patch);
       return next;
     },
@@ -725,15 +725,18 @@ function liveApi() {
     async clockOut(row) { return ok(await sb.from('attendance').update({ clock_out: nowIso() }).eq('id', row.id).select().single()); },
     // tasks
     async tasksFor(empId) { return ok(await sb.from('tasks').select('*').or(`assigned_to.eq.${empId},assigned_by.eq.${empId}`).order('created_at', { ascending: false }).limit(60)); },
-    async createTask(user, t) { ok(await sb.from('tasks').insert({ ...t, assigned_by: user.id, status: 'pending' })); },
+    async createTask(user, t) {
+      const to = (await sb.from('employees').select('first_name,last_name').eq('id', t.assigned_to).maybeSingle()).data;
+      ok(await sb.from('tasks').insert({ id: 'TSK-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), ...t, assigned_by: user.id, assigned_by_name: fullName(user), assigned_to_name: to ? fullName(to) : null, status: 'pending' }));
+    },
     async setTaskStatus(task, status) { ok(await sb.from('tasks').update({ status }).eq('id', task.id)); },
     // chat (text only for now; files will use Supabase Storage, not rows)
     async groupsFor(empId) { return ok(await sb.from('groups').select('*')).filter((g) => isGroupMember(g, empId)); },
     async messages(groupId) {
-      const rows = ok(await sb.from('messages').select('id,group_id,sender_id,sender_name,text,seen_by,created_at').eq('group_id', groupId).order('created_at', { ascending: false }).limit(60));
-      return rows.reverse();
+      const rows = ok(await sb.from('messages').select('id,chat_id,sender_id,sender_name,body,seen_by,created_at').eq('chat_id', groupId).order('created_at', { ascending: false }).limit(60));
+      return rows.reverse().map((m) => ({ ...m, group_id: m.chat_id, text: m.body }));   // the screens use group_id/text
     },
-    async sendMessage(user, groupId, text) { ok(await sb.from('messages').insert({ group_id: groupId, sender_id: user.id, sender_name: fullName(user), text, seen_by: [user.id] })); },
+    async sendMessage(user, groupId, text) { ok(await sb.from('messages').insert({ chat_id: groupId, sender_id: user.id, sender_name: fullName(user), body: text, seen_by: [user.id] })); },
     async markSeen(user, msgs) {
       await Promise.all(msgs.map((m) => sb.from('messages').update({ seen_by: [...(m.seen_by || []), user.id] }).eq('id', m.id)));
     },
