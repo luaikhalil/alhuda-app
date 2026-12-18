@@ -162,6 +162,16 @@ select,.field input[type=date]{height:52px;padding:0 14px;border:2px solid var(-
 .tabs .ico{position:relative;display:inline-grid}
 .badge{position:absolute;top:-6px;inset-inline-end:-10px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#C62828;color:#fff;font:700 11px/18px system-ui,sans-serif;font-style:normal;text-align:center}
 
+/* Phone fit: let grid children shrink so long names in dropdowns never widen the screen */
+html,body{max-width:100%;overflow-x:hidden}
+main,.card,.field,.two>*,.strip>*{min-width:0}
+.card,.field{grid-template-columns:minmax(0,1fr)}
+select,input,textarea{max-width:100%;min-width:0;box-sizing:border-box}
+select{text-overflow:ellipsis}
+main{grid-template-columns:minmax(0,1fr)}
+main>*{min-width:0}
+.composer input{min-width:0;width:100%}
+
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
