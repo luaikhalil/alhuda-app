@@ -158,6 +158,10 @@ select,.field input[type=date]{height:52px;padding:0 14px;border:2px solid var(-
 .field textarea:focus{outline:3px solid var(--gold);border-color:var(--ink)}
 .banner.ok{background:#E3F1EB;color:var(--green);border-color:var(--green)}
 
+/* tab badges */
+.tabs .ico{position:relative;display:inline-grid}
+.badge{position:absolute;top:-6px;inset-inline-end:-10px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#C62828;color:#fff;font:700 11px/18px system-ui,sans-serif;font-style:normal;text-align:center}
+
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -341,7 +345,7 @@ function leaveStart(emp, gmId) {
 /** Which step this person may act on right now ('manager' | 'hr' | null). */
 function leaveStage(req, actor, hrId) {
   if (req.status === LEAVE_STATUS.MANAGER && sameId(req.for_manager, actor.id)) return 'manager';
-  if (req.status === LEAVE_STATUS.HR && sameId(actor.id, hrId)) return 'hr';
+  if (req.status === LEAVE_STATUS.HR && sameId(actor.id, hrId) && !sameId(req.from_emp_id, actor.id)) return 'hr';   // HR can't approve their own leave
   return null;
 }
 function nextLeaveStatus(req, actor, hrId, approve) {
@@ -808,6 +812,8 @@ function demoApi() {
       return e ? strip(e) : null;
     },
     async directory() { return demoEmployees.map(strip); },
+    async me(id) { const e = demoEmployees.find((x) => sameId(x.id, id)); return e ? strip(e) : null; },
+    async unreadChat(user, groups) { const ids = (groups || []).map((g) => g.id); return unseenCount(db.messages.filter((m) => ids.includes(m.group_id)), user.id); },
     async changePassword(emp, pw) { const e = demoEmployees.find((x) => sameId(x.id, emp.id)); e.password = pw; },
     // loans
     async loansFor(empId) { return db.loans.filter((l) => sameId(l.emp_id, empId)); },
@@ -916,6 +922,12 @@ function liveApi() {
       return data;
     },
     async directory() { return ok(await sb.from('employees').select(EMP_DIRECTORY).eq('active', true)); },
+    async me(id) { const { data, error } = await sb.from('employees').select(EMP_FIELDS).eq('id', id).maybeSingle(); if (error) throw new Error(error.message); return data; },
+    async unreadChat(user, groups) {
+      const ids = (groups || []).map((g) => g.id); if (!ids.length) return 0;
+      const rows = ok(await sb.from('messages').select('id,sender_id,seen_by').in('chat_id', ids).neq('sender_id', user.id).order('created_at', { ascending: false }).limit(300));
+      return unseenCount(rows, user.id);
+    },
     async changePassword(emp, pw) { ok(await sb.from('employees').update({ password: pw, must_change_pw: false }).eq('id', emp.id)); },
     // loans
     async loansFor(empId) { return ok(await sb.from('salary_loans').select('*').eq('emp_id', empId).order('created_at', { ascending: false })); },
@@ -1105,7 +1117,7 @@ function planPush(evt, dir) {
 const ctx = { api: null, demo: false };
 const state = {
   user: null, tab: 'home', view: null, busy: false, error: '', loadErrors: [],
-  data: { loans: [], loanWaiting: [], loanDone: [], advances: [], advWaiting: [], advDone: [], leaves: [], leaveWaiting: [], tasks: [], directory: [], candidates: [], hrEmployees: [], att: null, geo: null, groups: [] },
+  data: { loans: [], loanWaiting: [], loanDone: [], advances: [], advWaiting: [], advDone: [], leaves: [], leaveWaiting: [], tasks: [], directory: [], candidates: [], hrEmployees: [], unread: 0, att: null, geo: null, groups: [] },
 };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1193,6 +1205,16 @@ async function registerPhone() {
 async function refresh() {
   const u = state.user, api = ctx.api, d = state.data;
   if (!u) return;
+  // Keep the signed-in person's record current (role changes, deactivation) instead of trusting the saved copy.
+  try {
+    const fresh = await api.me(u.id);
+    if (fresh && fresh.active === false) {
+      state.user = null;
+      try { Object.keys(localStorage).filter((k) => k.startsWith('alhuda_v2_user')).forEach((k) => localStorage.removeItem(k)); } catch (x) {}
+      return;
+    }
+    if (fresh) Object.assign(u, fresh);
+  } catch (e) { console.warn('profile refresh failed', e); }
   const stage = R.loanApproverStage(u);
   const jobs = [
     ['loans', api.loansFor(u.id), (x) => (d.loans = x)],
@@ -1219,6 +1241,7 @@ async function refresh() {
     if (r.status === 'fulfilled') jobs[i][2](r.value);
     else { state.loadErrors.push(jobs[i][0]); console.warn('load failed:', jobs[i][0], r.reason); }
   });
+  try { d.unread = await api.unreadChat(u, d.groups); } catch (e) { d.unread = d.unread || 0; }
 }
 
 /* ---- screens/loans.js ---- */
@@ -1564,7 +1587,7 @@ async function load() {
   try {
     msgs = await ctx.api.messages(openGroup.id);
     const unseen = msgs.filter((m) => !R.sameId(m.sender_id, state.user.id) && !(m.seen_by || []).some((x) => R.sameId(x, state.user.id)));
-    if (unseen.length) { await ctx.api.markSeen(state.user, unseen); }
+    if (unseen.length) { await ctx.api.markSeen(state.user, unseen); state.data.unread = Math.max(0, (state.data.unread || 0) - unseen.length); }
     if (state.tab === 'chat' && openGroup) { const keep = draft; rerender(); const inp = document.getElementById('chatText'); if (inp && keep) inp.value = keep; }
   } catch (e) { console.warn('chat load failed', e); }
 }
@@ -2004,7 +2027,14 @@ function header() {
     <div class="grow"><h1>${t('hello')}، ${esc(u.first_name)}</h1><p>${esc(u.role || '')}${demo ? ' · ' + t('demoNote') : ''}</p></div></header>`;
 }
 function tabs() {
-  const b = (id, icon, label) => `<button data-act="tab" data-tab="${id}" ${state.tab === id ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
+  const d = state.data, u = state.user;
+  const n = {
+    tasks: (d.tasks || []).filter((x) => R.sameId(x.assigned_to, u.id) && x.status !== 'completed').length,
+    home: (d.loanWaiting || []).length + (d.advWaiting || []).length + (d.leaveWaiting || []).length + (R.isAdmin(u) ? (d.candidates || []).filter((c) => c.status === 'gm_pending' || c.status === 'gm_interview').length : 0),
+    chat: d.unread || 0,
+    hr: (d.candidates || []).filter((c) => c.status === 'new' || c.status === 'interviewed').length,
+  };
+  const b = (id, icon, label) => `<button data-act="tab" data-tab="${id}" ${state.tab === id ? 'aria-current="page"' : ''}><span class="ico">${icon}${n[id] ? `<i class="badge" aria-label="${n[id]}">${n[id] > 99 ? '99+' : n[id]}</i>` : ''}</span><span>${label}</span></button>`;
   return `<nav class="tabs" aria-label="main">${b('home', icons.home, t('home'))}${R.isAdmin(state.user) ? '' : b('requests', icons.req, t('requests'))}${R.isHR(state.user, HR_APPROVER_ID) ? b('hr', icons.hr, t('hrDesk')) : ''}${b('tasks', icons.tasks, t('tasks'))}${b('chat', icons.chat, t('chat'))}${b('more', icons.more, t('more'))}</nav>`;
 }
 function requestsScreen() {
@@ -2071,6 +2101,24 @@ $app.addEventListener('submit', async (e) => {
 });
 
 // ---------- boot ----------
+// Keep badges and lists current while the app stays open: every minute, and when the app comes back to the front.
+let refreshing = false;
+async function quietRefresh() {
+  if (!state.user || refreshing || document.hidden) return;
+  refreshing = true;
+  try {
+    await refresh();
+    if (!state.user) { render(); return; }                       // the account was switched off
+    const a = document.activeElement, typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+    // Never redraw a screen someone may be filling in or reading a conversation on: only refresh the tab badges there.
+    if (typing || state.view || state.busy || state.tab === 'chat' || document.getElementById('sigPad')) { const nav = document.querySelector('nav.tabs'); if (nav) nav.outerHTML = tabs(); }
+    else render();
+  } catch (e) { console.warn('background refresh failed', e); }
+  finally { refreshing = false; }
+}
+setInterval(quietRefresh, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) quietRefresh(); });
+
 (async function boot() {
   const q = new URLSearchParams(location.search);
   if (demo && q.get('as')) {            // demo shortcut: ?demo=1&as=048&tab=requests&view=loan
